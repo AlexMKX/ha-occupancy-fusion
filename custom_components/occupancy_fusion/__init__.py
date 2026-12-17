@@ -6,7 +6,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.typing import ConfigType
 
-from .const import CONF_ACTIVITY, CONF_DELAY, CONF_PRESENCE, PLATFORMS, SUBENTRY_GROUP
+from .const import ACTIVITY_DOMAINS, CONF_DELAY, CONF_PRESENCE, PLATFORMS, SUBENTRY_GROUP
 from .runtime import LingeringGroup
 from .services import async_register_services
 
@@ -24,7 +24,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass,
             name=subentry.title,
             presence=dict(subentry.data[CONF_PRESENCE]),
-            activity=dict(subentry.data[CONF_ACTIVITY]),
+            activity={field: subentry.data[field] for field in ACTIVITY_DOMAINS if field in subentry.data},
             delay=timedelta(seconds=subentry.data[CONF_DELAY]),
         )
         for subentry_id, subentry in entry.subentries.items()

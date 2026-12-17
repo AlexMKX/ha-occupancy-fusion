@@ -44,6 +44,8 @@ LIGHT_TOGGLE = "input_boolean.test_light_state"
 LIGHT_2 = "light.test_light_2"
 LIGHT_2_TOGGLE = "input_boolean.test_light_2_state"
 LIGHT_GROUP = "light.test_group"
+SWITCH = "switch.test_switch"
+SWITCH_TOGGLE = "input_boolean.test_switch_state"
 
 
 class HAInstance:
@@ -209,15 +211,17 @@ class HAInstance:
         group_name: str,
         *,
         presence: Any,
-        activity: Any,
+        activity_lights: Any = None,
+        activity_switches: Any = None,
         delay: str = DELAY,
     ) -> dict:
         """Create or update a group through ``occupancy_fusion.set_group``; return nothing useful."""
-        return await self.call_service(
-            "occupancy_fusion",
-            "set_group",
-            {"group_name": group_name, "presence": presence, "activity": activity, "delay": delay},
-        )
+        data = {"group_name": group_name, "presence": presence, "delay": delay}
+        if activity_lights is not None:
+            data["activity_lights"] = activity_lights
+        if activity_switches is not None:
+            data["activity_switches"] = activity_switches
+        return await self.call_service("occupancy_fusion", "set_group", data)
 
     async def delete_group(self, group_name: str) -> None:
         await self.call_service("occupancy_fusion", "delete_group", {"group_name": group_name})
@@ -332,14 +336,15 @@ async def ha_with_integration(ha_instance: HAInstance) -> AsyncIterator[HAInstan
 @pytest_asyncio.fixture
 async def ha(ha_with_integration: HAInstance) -> AsyncIterator[HAInstance]:
     """Reset the test entities and delete every occupancy_fusion group before each test."""
-    for toggle in (MOTION_TOGGLE, LIGHT_TOGGLE, LIGHT_2_TOGGLE):
+    for toggle in (MOTION_TOGGLE, LIGHT_TOGGLE, LIGHT_2_TOGGLE, SWITCH_TOGGLE):
         await ha_with_integration.turn_off(toggle)
     for sub in await ha_with_integration.subentries():
         await ha_with_integration.delete_group(sub["title"])
-    # The lights must read off (not just their toggles) before a test starts.
+    # Wait for the templates to update, not just the toggles.
     await ha_with_integration.wait_state(MOTION, "off")
     await ha_with_integration.wait_state(LIGHT, "off")
     await ha_with_integration.wait_state(LIGHT_2, "off")
+    await ha_with_integration.wait_state(SWITCH, "off")
     # Let the last reload settle so a group created by the test is not torn down.
     await asyncio.sleep(1)
     yield ha_with_integration

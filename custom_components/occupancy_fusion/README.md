@@ -6,7 +6,7 @@ configurable `delay` after the last activity, and turns off when both
 are over. The integration switches nothing itself: react to the sensor
 in an automation (see [Reacting to the sensor](#reacting-to-the-sensor)).
 
-Example: a light switched on manually in an empty room is guaranteed at
+Example: a tracked light switched on manually in an empty room is guaranteed at
 least `delay` of on-time, a motion sensor keeps the sensor on while the
 room is occupied, and after the last motion the lights go off `delay`
 later. The deadline survives a Home Assistant restart.
@@ -19,20 +19,26 @@ Settings → Devices & services → Add integration → **Occupancy Fusion**.
 
 ## Groups
 
-A group is one presence source, one activity source and a delay:
+A group has a required presence target and delay, plus optional activity targets:
 
 | Field | Meaning |
 |---|---|
 | `name` | Names the group and its entities (`<slug>` below). |
 | `presence` | Target, binary sensors only. Any of them `on` means occupied; there is no countdown while occupied. |
-| `activity` | Target, any domain. An entity switching `off → on` restarts the countdown. |
+| `activity_lights` | Optional target for lights. A tracked light switching `off → on` restarts the countdown. |
+| `activity_switches` | Optional target for switches. A tracked switch switching `off → on` restarts the countdown. |
 | `delay` | How long occupancy lingers after the last presence or activity. |
 
-Both targets accept everything a Home Assistant target accepts: entities,
-devices, areas, floors, labels and an `exclude` block. Group entities
-(`light.*` groups, helper `group:`, Magic Areas light groups) are tracked
-through their members, so switching on a second lamp of an already-on
-group counts as activity.
+All targets accept entities, devices, areas, floors, labels and an
+`exclude` block. In either activity field, pick an Area and exclude
+anything you don't want to track, such as the kitchen night light in the
+example below. Only lights and switches in their respective activity
+targets count, even if the Area contains other domains. Leave both fields
+blank for a presence-only group. For other domains, use `occupancy_fusion.ping`
+from an automation to extend a running countdown.
+
+Group targets are expanded to their members, so switching on a second lamp
+in an already-on light group counts as activity.
 
 Presence selected by device, area, floor or label includes **every
 binary sensor** in that target, not only motion/occupancy sensors. An
@@ -102,11 +108,7 @@ data:
   group_name: kitchen
   presence:
     entity_id: binary_sensor.kitchen_motion
-  activity:
-    area_id: kitchen
-    exclude:
-      entity_id:
-        - light.kitchen_night_light
+  activity_lights: {area_id: kitchen, exclude: {entity_id: light.kitchen_night}}
   delay: "00:10:00"
 ```
 
@@ -115,7 +117,8 @@ Fields:
 - `group_name` (non-blank string, required; surrounding whitespace is stripped).
 - `presence` (target, required): at least one entity, area, device, floor
   or label; binary sensors only. An `exclude` block alone is not a target.
-- `activity` (target, required): any domain.
+- `activity_lights`, `activity_switches` (targets, optional): the same
+  target syntax as `presence`, filtered to lights and switches respectively.
 - `delay` (duration, required): `HH:MM:SS`, or a dict
   `{hours: 0, minutes: 10, seconds: 0}`; `0` is allowed.
 
@@ -127,8 +130,8 @@ Remove a group and its two entities. Field: `group_name`.
 
 Return a `set_group` action block that recreates the group. Response-only:
 tick "Show response" in Developer Tools → Actions, or use
-`response_variable`. The dump contains every field and can be pasted back
-into `set_group` unchanged, which makes backup, edit and migrate a
+`response_variable`. The dump omits unset activity fields and can be pasted
+back into `set_group` unchanged, which makes backup, edit and migrate a
 dump → edit → set round trip.
 
 ```yaml
@@ -146,12 +149,12 @@ data:
   presence:
     entity_id:
       - binary_sensor.kitchen_motion
-  activity:
+  activity_lights:
     area_id:
       - kitchen
     exclude:
       entity_id:
-        - light.kitchen_night_light
+        - light.kitchen_night
   delay: "00:10:00"
 ```
 
@@ -196,10 +199,10 @@ actions:
 
   Retry's default `retry_id` is the entity id, so a manual turn-on of a
   lamp cancels its running turn-off retry.
-- The minimum on-time guarantee holds only for lamps in the group's
-  activity target: anything else can be turned off the moment the sensor
-  clears, even if it was switched on a second ago. Use the same target
-  for the automation as for the group.
+- The minimum on-time guarantee applies only to entities tracked by the
+  group's `activity_lights` or `activity_switches` target. Anything else can
+  be turned off the moment the sensor clears, even if it was switched on a
+  second ago. Match each automation target to its activity field.
 
 ## Development
 

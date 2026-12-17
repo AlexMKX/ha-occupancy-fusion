@@ -5,8 +5,10 @@ DOMAIN = "occupancy_fusion"
 # Config subentry storage keys.
 SUBENTRY_GROUP = "group"
 CONF_PRESENCE = "presence"
-CONF_ACTIVITY = "activity"
+CONF_ACTIVITY_LIGHTS = "activity_lights"
+CONF_ACTIVITY_SWITCHES = "activity_switches"
 CONF_DELAY = "delay"
+ACTIVITY_DOMAINS = {CONF_ACTIVITY_LIGHTS: "light", CONF_ACTIVITY_SWITCHES: "switch"}
 
 SERVICE_SET_GROUP = "set_group"
 SERVICE_DELETE_GROUP = "delete_group"

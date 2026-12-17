@@ -19,7 +19,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 
 from .const import (
-    CONF_ACTIVITY,
+    ACTIVITY_DOMAINS,
     CONF_DELAY,
     CONF_GROUP_NAME,
     CONF_PRESENCE,
@@ -49,7 +49,7 @@ SET_GROUP_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_GROUP_NAME): GROUP_NAME_VALIDATOR,
         vol.Required(CONF_PRESENCE): TARGET_SCHEMA,
-        vol.Required(CONF_ACTIVITY): TARGET_SCHEMA,
+        **{vol.Optional(field): TARGET_SCHEMA for field in ACTIVITY_DOMAINS},
         vol.Required(CONF_DELAY): cv.positive_time_period,
     }
 )
@@ -62,11 +62,11 @@ def group_data(call_data: dict[str, Any]) -> dict[str, Any]:
 
     ``delay`` arrives as a :class:`datetime.timedelta` from
     ``cv.positive_time_period`` and is stored as whole seconds; targets are
-    already plain ``dict[str, list[str]]``.
+    already normalized and unset activity fields are omitted.
     """
     return {
         CONF_PRESENCE: call_data[CONF_PRESENCE],
-        CONF_ACTIVITY: call_data[CONF_ACTIVITY],
+        **{field: call_data[field] for field in ACTIVITY_DOMAINS if field in call_data},
         CONF_DELAY: int(call_data[CONF_DELAY].total_seconds()),
     }
 
@@ -87,7 +87,7 @@ def dump_data(group_name: str, data: Mapping[str, Any]) -> dict[str, Any]:
         "data": {
             CONF_GROUP_NAME: group_name,
             CONF_PRESENCE: dict(data[CONF_PRESENCE]),
-            CONF_ACTIVITY: dict(data[CONF_ACTIVITY]),
+            **{field: dict(data[field]) for field in ACTIVITY_DOMAINS if field in data},
             CONF_DELAY: delay,
         },
     }

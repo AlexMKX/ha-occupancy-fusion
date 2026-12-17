@@ -9,7 +9,8 @@ Not covered here: registration of the subentry type, the parent config flow.
 
 Conventions: form input mirrors what the frontend submits (single target
 ids, duration as a dict); stored subentry ``data`` is the shape
-``services.group_data`` produces.
+``services.group_data`` produces. Both activity fields are optional: an
+empty or absent value is stored as absent.
 
 Run:
     HA_VERSION=2026.12.2 PYTHON_VERSION=3.14 AUTOQA_LINT=0 \
@@ -30,13 +31,20 @@ from homeassistant.helpers.selector import DurationSelector, DurationSelectorCon
 
 from custom_components.occupancy_fusion.config_flow import FORM_SCHEMAS, GroupSubentryFlow, OccupancyFusionConfigFlow
 
-STORED = {"presence": {"entity_id": ["binary_sensor.a"]}, "activity": {"area_id": ["kitchen"]}, "delay": 600}
+STORED = {
+    "presence": {"entity_id": ["binary_sensor.a"]},
+    "activity_lights": {"area_id": ["kitchen"]},
+    "activity_switches": {"entity_id": ["switch.c"]},
+    "delay": 600,
+}
 FORM_INPUT: dict[str, Any] = {
     "name": "f1-entry",
     "presence": {"entity_id": "binary_sensor.a"},
-    "activity": {"area_id": "kitchen"},
+    "activity_lights": {"area_id": "kitchen"},
+    "activity_switches": {"entity_id": "switch.c"},
     "delay": {"minutes": 10},
 }
+ACTIVITY_FIELDS = ("activity_lights", "activity_switches")
 
 
 @pytest.mark.parametrize("name", ["", " ", "\t\n"])
@@ -69,6 +77,25 @@ def _flow(source: str, subentry: ConfigSubentry | None = None) -> GroupSubentryF
     return flow
 
 
+def _suggested(form: dict[str, Any]) -> dict[str, Any]:
+    return {key.schema: (key.description or {}).get("suggested_value") for key in form["data_schema"].schema}
+
+
+@pytest.mark.parametrize(("field", "domain"), [("activity_lights", "light"), ("activity_switches", "switch")])
+def test_activity_selectors_are_domain_filtered(field: str, domain: str) -> None:
+    """Each activity field's picker only offers its own domain on both forms.
+
+    Validates: the selector is what limits the frontend picker to lights or
+    switches; a missing filter would offer every entity in a picked area.
+    Code: custom_components/occupancy_fusion/config_flow.py::GROUP_FIELDS
+    Assertion: HA serialises an optional target selector scoped to this domain.
+    """
+    for step in FORM_SCHEMAS.values():
+        marker, selector = next((key, selector) for key, selector in step.schema.items() if key.schema == field)
+        assert isinstance(marker, vol.Optional)
+        assert selector.serialize() == {"selector": {"target": {"entity": [{"domain": [domain]}]}}}
+
+
 async def test_user_step_creates_subentry_in_storage_shape() -> None:
     """Submitted form values become the subentry data the services also store.
 
@@ -86,6 +113,46 @@ async def test_user_step_creates_subentry_in_storage_shape() -> None:
     assert result["unique_id"] == "f1-entry"
 
 
+@pytest.mark.parametrize("field", ACTIVITY_FIELDS)
+@pytest.mark.parametrize("empty", [{}, None], ids=["empty", "absent"])
+async def test_user_step_empty_activity_stored_as_absent(field: str, empty) -> None:
+    """An empty or absent activity field is stored as absent, not as ``{}``.
+
+    Validates: the target selector emits ``{}`` for a field the owner left
+    blank; storing it would create a tracker with no target (and fail the
+    service schema on a later reconfigure). A presence-only group must be
+    creatable from the UI.
+    Code: custom_components/occupancy_fusion/config_flow.py::_validate
+    Assertion: CREATE_ENTRY whose ``data`` lacks the field and keeps the rest.
+    """
+    user_input = {key: value for key, value in FORM_INPUT.items() if key != field}
+    result = await _flow(SOURCE_USER).async_step_user({**user_input, field: empty} if empty is not None else user_input)
+
+    assert result["type"] == "create_entry"
+    assert set(result["data"]) == {"presence", "delay", *(other for other in ACTIVITY_FIELDS if other != field)}
+
+
+@pytest.mark.parametrize(
+    ("field", "other"), [("activity_lights", "activity_switches"), ("activity_switches", "activity_lights")]
+)
+async def test_user_step_exclude_only_activity_shows_field_error(field: str, other: str) -> None:
+    """An exclude-only activity target re-shows the form with the error on that field.
+
+    Validates: the target selector accepts a lone ``exclude`` block while the
+    user is typing; the step must reject it (nothing to exclude from) and
+    point at the right field instead of crashing with a server error.
+    Code: custom_components/occupancy_fusion/config_flow.py::GroupSubentryFlow.async_step_user
+    Assertion: FORM result with ``errors == {field: "invalid_target"}`` and the
+    other activity field kept as a suggestion.
+    """
+    result = await _flow(SOURCE_USER).async_step_user({**FORM_INPUT, field: {"exclude": {"entity_id": "light.a"}}})
+
+    assert result["type"] == "form"
+    assert result["step_id"] == "user"
+    assert result["errors"] == {field: "invalid_target"}
+    assert _suggested(result)[other] == FORM_INPUT[other]
+
+
 async def test_user_step_empty_target_shows_field_error() -> None:
     """An empty presence target re-shows the form with an error, not a crash.
 
@@ -101,7 +168,7 @@ async def test_user_step_empty_target_shows_field_error() -> None:
     assert result["type"] == "form"
     assert result["step_id"] == "user"
     assert result["errors"] == {"presence": "invalid_target"}
-    suggested = {key.schema: (key.description or {}).get("suggested_value") for key in result["data_schema"].schema}
+    suggested = _suggested(result)
     assert suggested["name"] == "f1-entry"
     assert suggested["delay"] == {"minutes": 10}
 
@@ -149,7 +216,7 @@ async def test_reconfigure_prefills_duration_as_dict_and_hides_name() -> None:
 
     assert result["type"] == "form"
     assert result["step_id"] == "reconfigure"
-    suggested = {key.schema: (key.description or {}).get("suggested_value") for key in result["data_schema"].schema}
+    suggested = _suggested(result)
     assert "name" not in suggested
     assert suggested["delay"] == {"days": 0, "hours": 0, "minutes": 10, "seconds": 0}
     assert (
@@ -177,9 +244,7 @@ async def test_reconfigure_untouched_submit_succeeds() -> None:
         SOURCE_RECONFIGURE, ConfigSubentry(data=STORED, subentry_type="group", title="f1-entry", unique_id="f1-entry")
     )
     form = await flow.async_step_reconfigure(None)
-    suggested = {
-        key.schema: key.description["suggested_value"] for key in form["data_schema"].schema
-    }  # every marker is pre-filled
+    suggested = _suggested(form)
 
     result = await flow.async_step_reconfigure(suggested)
 
@@ -190,21 +255,61 @@ async def test_reconfigure_untouched_submit_succeeds() -> None:
     flow.hass.config_entries.async_schedule_reload.assert_not_called()
 
 
-async def test_reconfigure_empty_target_shows_field_error() -> None:
-    """An empty activity target in reconfigure re-shows the form with an error.
+async def test_reconfigure_presence_only_group_keeps_activity_absent() -> None:
+    """Reconfiguring a presence-only group neither suggests nor stores empty activity targets.
+
+    Validates: an absent activity field must stay absent through a
+    reconfigure round trip, otherwise the untouched submit would send ``{}``
+    back and fail validation (or store a tracker with no target).
+    Code: custom_components/occupancy_fusion/config_flow.py::GroupSubentryFlow.async_step_reconfigure
+    Assertion: no activity marker has a suggested value; submitting the
+    suggestions unchanged stores the identical data.
+    """
+    stored = {"presence": {"entity_id": ["binary_sensor.a"]}, "delay": 600}
+    flow = _flow(
+        SOURCE_RECONFIGURE, ConfigSubentry(data=stored, subentry_type="group", title="presence_only", unique_id="p")
+    )
+    form = await flow.async_step_reconfigure(None)
+    suggested = _suggested(form)
+
+    assert all(suggested[field] is None for field in ACTIVITY_FIELDS)
+    result = await flow.async_step_reconfigure({key: value for key, value in suggested.items() if value is not None})
+
+    assert result["reason"] == "reconfigure_successful"
+    assert flow.hass.config_entries.async_update_subentry.call_args.kwargs["data"] == stored
+
+
+async def test_reconfigure_clearing_activity_removes_both_targets() -> None:
+    """Clearing both configured activity targets changes the group to presence-only."""
+    flow = _flow(
+        SOURCE_RECONFIGURE, ConfigSubentry(data=STORED, subentry_type="group", title="f1-entry", unique_id="f1-entry")
+    )
+    result = await flow.async_step_reconfigure({**FORM_INPUT, **{field: {} for field in ACTIVITY_FIELDS}})
+
+    assert result["reason"] == "reconfigure_successful"
+    assert flow.hass.config_entries.async_update_subentry.call_args.kwargs["data"] == {
+        "presence": STORED["presence"],
+        "delay": STORED["delay"],
+    }
+
+
+@pytest.mark.parametrize("field", ACTIVITY_FIELDS)
+async def test_reconfigure_exclude_only_activity_shows_field_error(field: str) -> None:
+    """An exclude-only activity target in reconfigure re-shows the form with an error.
 
     Validates: same contract as the add step; the submitted values survive
-    so the user fixes one field instead of retyping the form.
+    so the user fixes one field instead of retyping the form. Presence stays
+    required, so only the activity fields may be cleared here.
     Code: custom_components/occupancy_fusion/config_flow.py::GroupSubentryFlow.async_step_reconfigure
-    Assertion: FORM result with ``errors == {"activity": "invalid_target"}``; no update.
+    Assertion: FORM result with ``errors == {field: "invalid_target"}``; no update.
     """
     subentry = ConfigSubentry(data=STORED, subentry_type="group", title="f1-entry", unique_id="f1-entry")
     flow = _flow(SOURCE_RECONFIGURE, subentry)
 
-    result = await flow.async_step_reconfigure({**FORM_INPUT, "activity": {}})
+    result = await flow.async_step_reconfigure({**FORM_INPUT, field: {"exclude": {"entity_id": "light.a"}}})
 
     assert result["type"] == "form"
-    assert result["errors"] == {"activity": "invalid_target"}
+    assert result["errors"] == {field: "invalid_target"}
     flow.hass.config_entries.async_update_subentry.assert_not_called()
 
 

@@ -23,13 +23,15 @@
           "data": {
             "name": "Name",
             "presence": "Presence",
-            "activity": "Activity",
+            "activity_lights": "Activity: lights",
+            "activity_switches": "Activity: switches",
             "delay": "Delay"
           },
           "data_description": {
             "name": "Name of the group; also names its entities.",
             "presence": "Binary sensors whose on state means the room is occupied.",
-            "activity": "Entities whose off-to-on transition restarts the lingering timer.",
+            "activity_lights": "Lights whose off-to-on transition restarts the lingering timer.",
+            "activity_switches": "Switches whose off-to-on transition restarts the lingering timer.",
             "delay": "How long occupancy lingers after the last activity."
           }
         },
@@ -37,12 +39,14 @@
           "title": "Reconfigure group",
           "data": {
             "presence": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data::presence%]",
-            "activity": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data::activity%]",
+            "activity_lights": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data::activity_lights%]",
+            "activity_switches": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data::activity_switches%]",
             "delay": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data::delay%]"
           },
           "data_description": {
             "presence": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data_description::presence%]",
-            "activity": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data_description::activity%]",
+            "activity_lights": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data_description::activity_lights%]",
+            "activity_switches": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data_description::activity_switches%]",
             "delay": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data_description::delay%]"
           }
         }
@@ -85,9 +89,13 @@
           "name": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data::presence%]",
           "description": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data_description::presence%]"
         },
-        "activity": {
-          "name": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data::activity%]",
-          "description": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data_description::activity%]"
+        "activity_lights": {
+          "name": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data::activity_lights%]",
+          "description": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data_description::activity_lights%]"
+        },
+        "activity_switches": {
+          "name": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data::activity_switches%]",
+          "description": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data_description::activity_switches%]"
         },
         "delay": {
           "name": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data::delay%]",

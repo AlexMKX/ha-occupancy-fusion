@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from homeassistant.core import CoreState
 
+from custom_components.occupancy_fusion.const import CONF_ACTIVITY_LIGHTS, CONF_ACTIVITY_SWITCHES, CONF_PRESENCE
 from custom_components.occupancy_fusion.runtime import LingeringGroup, tracked_entities
 
 
@@ -14,9 +15,9 @@ def test_presence_filter_keeps_only_binary_sensors(hass):
     assert tracked_entities(
         hass,
         {"binary_sensor.m", "light.a", "switch.b"},
+        field=CONF_PRESENCE,
         selection={},
         own_entity_id=None,
-        presence=True,
     ) == {"binary_sensor.m"}
 
 
@@ -26,9 +27,9 @@ def test_presence_filter_drops_own_sensor(hass):
     assert tracked_entities(
         hass,
         {own, "binary_sensor.m"},
+        field=CONF_PRESENCE,
         selection={},
         own_entity_id=own,
-        presence=True,
     ) == {"binary_sensor.m"}
 
 
@@ -38,7 +39,7 @@ def test_activity_filter_expands_group_to_leaves(hass):
         attributes={"entity_id": ["light.a", "light.b"]} if eid == "light.all" else {}
     )
     with patch("custom_components.occupancy_fusion.runtime.async_extract_excluded_entity_ids", return_value=set()):
-        assert tracked_entities(hass, {"light.all"}, selection={}, own_entity_id=None, presence=False) == {
+        assert tracked_entities(hass, {"light.all"}, field=CONF_ACTIVITY_LIGHTS, selection={}, own_entity_id=None) == {
             "light.all",
             "light.a",
             "light.b",
@@ -56,10 +57,65 @@ def test_activity_exclude_applies_after_expansion(hass):
         assert tracked_entities(
             hass,
             {"light.all"},
+            field=CONF_ACTIVITY_LIGHTS,
             selection={"entity_id": ["light.all"], "exclude": {"entity_id": ["light.b"]}},
             own_entity_id=None,
-            presence=False,
         ) == {"light.all", "light.a"}
+
+
+# What HA resolves an ``area_id: kitchen`` target to: one entity per domain.
+AREA_ENTITIES = {
+    "light.kitchen_ceiling": {},
+    "light.kitchen_coffee_machine": {"entity_id": ["switch.kitchen_coffee"]},
+    "switch.kitchen_coffee": {},
+    "binary_sensor.kitchen_motion": {},
+    "sensor.kitchen_temperature": {},
+    "button.kitchen_restart": {},
+    "binary_sensor.kitchen_lingering_occupancy": {},
+}
+
+
+def _area_hass(hass):
+    hass.states.get.side_effect = lambda eid: SimpleNamespace(attributes=AREA_ENTITIES.get(eid, {}))
+
+
+def test_lights_tracker_keeps_only_lights_of_the_area(hass):
+    """An area-resolved lights target tracks lights only, plus same-domain groups for membership.
+
+    Validates: the runtime domain filter is the real guarantee (the selector
+    only limits the picker), so a motion sensor, a temperature sensor or a
+    button in the area can never count as activity.
+    Code: custom_components/occupancy_fusion/runtime.py::tracked_entities
+    Assertion: only ``light.*`` entities, with the own sensor removed and the
+    mixed-domain light group kept while its non-light leaf is dropped.
+    """
+    _area_hass(hass)
+    own = "binary_sensor.kitchen_lingering_occupancy"
+
+    assert tracked_entities(hass, set(AREA_ENTITIES), field=CONF_ACTIVITY_LIGHTS, selection={}, own_entity_id=own) == {
+        "light.kitchen_ceiling",
+        "light.kitchen_coffee_machine",
+    }
+
+
+def test_switches_tracker_keeps_only_switches_of_the_area(hass):
+    """An area-resolved switches target tracks switches only.
+
+    Validates: same guarantee for the switches field; the light group that
+    lists the switch is expanded and its switch leaf is tracked, so turning
+    the switch on counts even when reached through a group.
+    Code: custom_components/occupancy_fusion/runtime.py::tracked_entities
+    Assertion: only ``switch.kitchen_coffee``.
+    """
+    _area_hass(hass)
+
+    assert tracked_entities(
+        hass,
+        set(AREA_ENTITIES) - {"switch.kitchen_coffee"},
+        field=CONF_ACTIVITY_SWITCHES,
+        selection={},
+        own_entity_id=None,
+    ) == {"switch.kitchen_coffee"}
 
 
 async def test_empty_targets_get_first_run_seed(hass, monkeypatch):
@@ -67,9 +123,7 @@ async def test_empty_targets_get_first_run_seed(hass, monkeypatch):
     now = datetime(2026, 12, 17, tzinfo=UTC)
     monkeypatch.setattr("custom_components.occupancy_fusion.runtime.dt_util.utcnow", lambda: now)
     hass.state = CoreState.not_running
-    group = LingeringGroup(
-        hass, name="Empty", presence={"entity_id": []}, activity={"entity_id": []}, delay=timedelta(seconds=60)
-    )
+    group = LingeringGroup(hass, name="Empty", presence={"entity_id": []}, activity={}, delay=timedelta(seconds=60))
     notifications = []
     group.add_listener(lambda: notifications.append((group.state.presence_on, group.state.deadline)))
     await group.async_start("binary_sensor.empty_lingering_occupancy", None)

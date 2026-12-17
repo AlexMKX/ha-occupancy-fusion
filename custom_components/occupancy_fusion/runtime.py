@@ -21,6 +21,7 @@ from homeassistant.helpers.target import (
 )
 from homeassistant.util import dt as dt_util
 
+from .const import ACTIVITY_DOMAINS, CONF_PRESENCE
 from .lingering import LingeringState, is_activity_transition
 
 _LOGGER = logging.getLogger(__name__)
@@ -80,32 +81,34 @@ def expand_group_targets(hass, entity_ids: list[str]) -> list[str]:
 
 
 def tracked_entities(
-    hass: HomeAssistant, entities: set[str], *, selection: dict, own_entity_id: str | None, presence: bool
+    hass: HomeAssistant, entities: set[str], *, field: str, selection: dict, own_entity_id: str | None
 ) -> set[str]:
-    """Filter presence or expand activity without reintroducing excluded leaves."""
-    if presence:
-        return {eid for eid in entities if eid.startswith("binary_sensor.") and eid != own_entity_id}
-    # shortcut: nested intermediate group membership is not tracked; upgrade when nested groups are used.
-    expanded = entities | set(expand_group_targets(hass, sorted(entities)))
-    return expanded - async_extract_excluded_entity_ids(hass, TargetSelection(selection)) - {own_entity_id}
+    """Keep only the field's domain without reintroducing excluded activity leaves."""
+    if field != CONF_PRESENCE:
+        # shortcut: nested intermediate group membership is not tracked; upgrade when nested groups are used.
+        expanded = entities | set(expand_group_targets(hass, sorted(entities)))
+        entities = expanded - async_extract_excluded_entity_ids(hass, TargetSelection(selection))
+    domain = "binary_sensor" if field == CONF_PRESENCE else ACTIVITY_DOMAINS[field]
+    return {eid for eid in entities if eid != own_entity_id and eid.startswith(f"{domain}.")}
 
 
 class LingeringGroup:
     """Own target subscriptions, one expiry timer, and the pure occupancy state."""
 
-    def __init__(self, hass: HomeAssistant, *, name: str, presence: dict, activity: dict, delay: timedelta) -> None:
+    def __init__(
+        self, hass: HomeAssistant, *, name: str, presence: dict, activity: Mapping[str, dict], delay: timedelta
+    ) -> None:
         """Create an inactive group; its occupancy entity supplies restore state."""
         self.hass = hass
         self.name = name
         self.state = LingeringState(delay)
-        self._selections = {True: presence, False: activity}
-        self._entities: dict[bool, set[str]] = {True: set(), False: set()}
-        self._subscriptions: dict[bool, Callable[[], None]] = {}
+        self._selections = {CONF_PRESENCE: presence, **activity}
+        self._subscriptions: dict[str, Callable[[], None]] = {}
         self._listeners: list[Callable[[], None]] = []
         self._own_entity_id: str | None = None
         self._timer_unsub: Callable[[], None] | None = None
         self._startup_unsub: Callable[[], None] | None = None
-        self._refresh_task: Task[None] | None = None
+        self._refresh_tasks: dict[str, Task[None]] = {}
         self._stopped = True
 
     @callback
@@ -127,8 +130,8 @@ class LingeringGroup:
                 presence_on=last_state.attributes.get("presence_on") is True,
                 now=now,
             )
-        await self._subscribe(True)
-        await self._subscribe(False)
+        for field in self._selections:
+            await self._subscribe(field)
         if last_state is None:
             self.state.seed(now=now)
         self._changed()
@@ -140,14 +143,15 @@ class LingeringGroup:
         if self._startup_unsub:
             self._startup_unsub()
             self._startup_unsub = None
-        if self._refresh_task:
-            self._refresh_task.cancel()
-            with suppress(CancelledError):
-                await self._refresh_task
-            self._refresh_task = None
         for unsub in self._subscriptions.values():
             unsub()
         self._subscriptions.clear()
+        for task in self._refresh_tasks.values():
+            task.cancel()
+        for task in self._refresh_tasks.values():
+            with suppress(CancelledError):
+                await task
+        self._refresh_tasks.clear()
         if self._timer_unsub:
             self._timer_unsub()
             self._timer_unsub = None
@@ -156,36 +160,40 @@ class LingeringGroup:
         self._startup_unsub = None
         if self._stopped:
             return
-        await self._subscribe(True)
-        await self._subscribe(False)
+        for field in self._selections:
+            await self._subscribe(field)
 
-    async def _subscribe(self, presence: bool) -> None:
+    async def _subscribe(self, field: str) -> None:
         if self._stopped:
             return
-        if unsub := self._subscriptions.pop(presence, None):
+        if unsub := self._subscriptions.pop(field, None):
             unsub()
-        selection = self._selections[presence]
+        selection = self._selections[field]
+        presence = field == CONF_PRESENCE
         if not TargetSelection(selection).has_any_target:
             _LOGGER.debug(
                 "Group %s (%s): %s subscription resolved 0 entities",
                 self.name,
                 self._own_entity_id,
-                "presence" if presence else "activity",
+                field,
             )
             if presence:
                 self._presence_updated(set(), set(), {})
             return
 
+        has_entities = False
+
         def entity_filter(entities: set[str]) -> set[str]:
+            nonlocal has_entities
             result = tracked_entities(
-                self.hass, entities, selection=selection, own_entity_id=self._own_entity_id, presence=presence
+                self.hass, entities, field=field, selection=selection, own_entity_id=self._own_entity_id
             )
-            self._entities[presence] = result
+            has_entities = bool(result)
             _LOGGER.debug(
                 "Group %s (%s): %s subscription resolved %d entities",
                 self.name,
                 self._own_entity_id,
-                "presence" if presence else "activity",
+                field,
                 len(result),
             )
             return result
@@ -193,15 +201,15 @@ class LingeringGroup:
         unsub = await async_track_target_selector_state_change_event(
             self.hass,
             selection,
-            self._presence_changed if presence else self._activity_changed,
+            self._presence_changed if presence else partial(self._activity_changed, field),
             entity_filter=entity_filter,
             on_entities_update=self._presence_updated if presence else None,
         )
         if self._stopped:
             unsub()
         else:
-            self._subscriptions[presence] = unsub
-        if presence and not self._entities[True]:
+            self._subscriptions[field] = unsub
+        if presence and not has_entities:
             self._presence_updated(set(), set(), {})
 
     @callback
@@ -226,7 +234,7 @@ class LingeringGroup:
         self._presence_updated(set(), set(), data.targeted_entity_states)
 
     @callback
-    def _activity_changed(self, data: TargetStateChangedData) -> None:
+    def _activity_changed(self, field: str, data: TargetStateChangedData) -> None:
         event = data.state_change_event.data
         old, new = event["old_state"], event["new_state"]
         is_group = any(
@@ -239,8 +247,8 @@ class LingeringGroup:
         membership_changed = (old.attributes.get("entity_id") if old else None) != (
             new.attributes.get("entity_id") if new else None
         )
-        if membership_changed and (self._refresh_task is None or self._refresh_task.done()):
-            self._refresh_task = self.hass.async_create_task(self._subscribe(False))
+        if membership_changed and ((task := self._refresh_tasks.get(field)) is None or task.done()):
+            self._refresh_tasks[field] = self.hass.async_create_task(self._subscribe(field))
 
     @callback
     def ping(self) -> None:

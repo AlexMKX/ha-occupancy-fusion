@@ -17,12 +17,20 @@ set_group:
         target:
           entity:
             domain: binary_sensor
-    activity:
-      name: Activity
-      description: Entities whose off-to-on transition restarts the lingering timer.
-      required: true
+    activity_lights:
+      name: "Activity: lights"
+      description: Lights whose off-to-on transition restarts the lingering timer.
       selector:
         target:
+          entity:
+            domain: light
+    activity_switches:
+      name: "Activity: switches"
+      description: Switches whose off-to-on transition restarts the lingering timer.
+      selector:
+        target:
+          entity:
+            domain: switch
     delay:
       name: Delay
       description: How long occupancy lingers after the last activity.

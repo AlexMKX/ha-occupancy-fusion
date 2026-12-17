@@ -9,7 +9,8 @@ Not covered here: successful subentry CRUD.
 
 Conventions: targets use HA's target syntax; ``delay`` is a duration the
 way Developer Tools sends it (``HH:MM:SS`` string) or the way the duration
-selector emits it (dict / int seconds).
+selector emits it (dict / int seconds). Both activity fields are optional
+and stored only when set, so ``ACTIVITY_COMBINATIONS`` covers every subset.
 
 Run:
     HA_VERSION=2026.12.2 PYTHON_VERSION=3.14 \
@@ -20,27 +21,39 @@ Run:
 from __future__ import annotations
 
 import json
+from itertools import combinations
 from types import SimpleNamespace
 
 import pytest
 import voluptuous as vol
 from homeassistant.exceptions import ServiceValidationError
 
+from custom_components.occupancy_fusion.const import CONF_DELAY, CONF_PRESENCE
 from custom_components.occupancy_fusion.services import (
     GROUP_NAME_SCHEMA,
     SET_GROUP_SCHEMA,
-    TARGET_SCHEMA,
     async_register_services,
     dump_data,
     group_data,
 )
 
-PAYLOAD = {
+CONF_ACTIVITY_LIGHTS = "activity_lights"
+CONF_ACTIVITY_SWITCHES = "activity_switches"
+ACTIVITY_TARGETS = {
+    CONF_ACTIVITY_LIGHTS: {"area_id": "kitchen", "exclude": {"entity_id": "light.kitchen_night"}},
+    CONF_ACTIVITY_SWITCHES: {"entity_id": "switch.kitchen_coffee"},
+}
+ACTIVITY_COMBINATIONS = [
+    {field: ACTIVITY_TARGETS[field] for field in fields}
+    for size in range(len(ACTIVITY_TARGETS) + 1)
+    for fields in combinations(ACTIVITY_TARGETS, size)
+]
+BASE_PAYLOAD = {
     "group_name": "k",
     "presence": {"area_id": "kitchen"},
-    "activity": {"area_id": "kitchen", "exclude": {"label_id": "no_occupancy_fusion"}},
     "delay": "00:10:00",
 }
+PAYLOAD = {**BASE_PAYLOAD, **ACTIVITY_TARGETS}
 
 
 @pytest.mark.parametrize("name", ["", " ", "\t\n"])
@@ -73,18 +86,20 @@ async def test_service_without_config_entry_raises_translated_validation_error(h
     assert err.value.translation_key == "entry_not_found"
 
 
-def test_set_group_accepts_area_with_exclude() -> None:
-    """Area targets with an exclude block pass the target validator.
+@pytest.mark.parametrize("field", list(ACTIVITY_TARGETS))
+def test_exclude_only_activity_rejected(field: str) -> None:
+    """An exclude-only block is rejected for each activity field.
 
-    Validates: ``cv.TARGET_FIELDS`` + ``cv.exclude_requires_target`` accept
-    every HA target key, not only ``entity_id``, so a user can scope a group
-    to an area minus a label.
+    Validates: ``{"exclude": ...}`` without anything to exclude from would
+    resolve to no entities at all, so it must not be stored under either
+    activity field, exactly as for presence.
     Code: custom_components/occupancy_fusion/services.py::TARGET_SCHEMA
-    Assertion: the payload validates and the exclude block survives.
+    Assertion: ``vol.Invalid`` naming the offending field.
     """
-    validated = SET_GROUP_SCHEMA(PAYLOAD)
+    with pytest.raises(vol.Invalid) as err:
+        SET_GROUP_SCHEMA({**PAYLOAD, field: {"exclude": {"entity_id": "light.a"}}})
 
-    assert validated["activity"] == {"area_id": ["kitchen"], "exclude": {"label_id": ["no_occupancy_fusion"]}}
+    assert err.value.path[0] == field
 
 
 def test_exclude_only_target_rejected() -> None:
@@ -93,36 +108,35 @@ def test_exclude_only_target_rejected() -> None:
     Validates: ``{"exclude": ...}`` without anything to exclude from would
     resolve to no entities at all, so it must not be stored.
     Code: custom_components/occupancy_fusion/services.py::TARGET_SCHEMA
-    Assertion: ``vol.Invalid`` for presence and for activity.
+    Assertion: ``vol.Invalid`` for presence.
     """
-    for field in ("presence", "activity"):
-        with pytest.raises(vol.Invalid):
-            SET_GROUP_SCHEMA({**PAYLOAD, field: {"exclude": {"entity_id": "light.a"}}})
+    with pytest.raises(vol.Invalid):
+        SET_GROUP_SCHEMA({**PAYLOAD, "presence": {"exclude": {"entity_id": "binary_sensor.a"}}})
 
 
-def test_empty_target_rejected() -> None:
-    """An empty target is rejected.
+@pytest.mark.parametrize("field", [CONF_PRESENCE, *ACTIVITY_TARGETS])
+def test_empty_target_rejected(field: str) -> None:
+    """A supplied service target must contain at least one target id kind.
 
     Validates: ``cv.TARGET_FIELDS`` alone accepts ``{}`` (partial targets
     while typing); a stored group must not, an empty presence would make
-    the sensor permanently un-occupied and an empty activity group idle.
+    the sensor permanently un-occupied.
     Code: custom_components/occupancy_fusion/services.py::TARGET_SCHEMA
     Assertion: ``vol.Invalid`` for ``{}``.
     """
-    with pytest.raises(vol.Invalid):
-        TARGET_SCHEMA({})
-
-    with pytest.raises(vol.Invalid):
-        SET_GROUP_SCHEMA({**PAYLOAD, "presence": {}})
+    with pytest.raises(vol.Invalid) as err:
+        SET_GROUP_SCHEMA({**PAYLOAD, field: {}})
+    assert err.value.path[0] == field
 
 
 def test_group_data_roundtrip() -> None:
     """Stored data is JSON-plain, delay is whole seconds, and a dump re-validates.
 
     Validates: ``group_data`` produces exactly the subentry ``data`` shape
-    (``{"presence", "activity", "delay"}`` with ``delay`` as int seconds and
-    targets as plain ``str`` keys and ``list`` values), and ``dump_data``
-    renders it back into a ``set_group`` payload that yields the same data.
+    (``presence``, the activity fields that were set, ``delay`` as int
+    seconds, targets as plain ``str`` keys and ``list`` values), and
+    ``dump_data`` renders it back into a ``set_group`` payload that yields
+    the same data.
     Code: custom_components/occupancy_fusion/services.py::group_data / dump_data
     Assertion: ``delay == 600``; the dump re-validated through
     ``SET_GROUP_SCHEMA`` gives identical ``group_data``; ``json.dumps`` works.
@@ -131,10 +145,36 @@ def test_group_data_roundtrip() -> None:
 
     assert stored["delay"] == 600
     assert json.loads(json.dumps(stored)) == stored
-    assert all(type(key) is str for target in ("presence", "activity") for key in stored[target])
+    assert all(type(key) is str for field in (CONF_PRESENCE, *ACTIVITY_TARGETS) for key in stored[field])
+    assert stored[CONF_ACTIVITY_LIGHTS] == {
+        "area_id": ["kitchen"],
+        "exclude": {"entity_id": ["light.kitchen_night"]},
+    }
 
     dumped = dump_data("k", stored)
     assert dumped["action"] == "occupancy_fusion.set_group"
+    assert group_data(SET_GROUP_SCHEMA(dumped["data"])) == stored
+
+
+@pytest.mark.parametrize("activity_fields", ACTIVITY_COMBINATIONS, ids=["neither", "lights", "switches", "both"])
+def test_each_activity_combination_roundtrips(activity_fields: dict) -> None:
+    """Each field alone, both, and neither can be set, stored and dumped.
+
+    Validates: "an empty/absent value is stored as absent (not ``{}``)" and
+    "``dump_group`` emits only the fields that are set", so the runtime never
+    builds a tracker for a field the owner did not configure.
+    Code: custom_components/occupancy_fusion/services.py::group_data / dump_data
+    Assertion: stored data has no other activity key; the dump has no other
+    activity key; dump -> ``set_group`` -> ``group_data`` is lossless.
+    """
+    payload = {**BASE_PAYLOAD, **activity_fields}
+    stored = group_data(SET_GROUP_SCHEMA(payload))
+
+    assert stored.keys() == {CONF_PRESENCE, CONF_DELAY, *activity_fields}
+    assert json.loads(json.dumps(stored)) == stored
+
+    dumped = dump_data("k", stored)
+    assert dumped["data"].keys() == {"group_name", CONF_PRESENCE, CONF_DELAY, *activity_fields}
     assert group_data(SET_GROUP_SCHEMA(dumped["data"])) == stored
 
 
@@ -147,10 +187,10 @@ def test_dump_data_renders_hms_delay() -> None:
     Code: custom_components/occupancy_fusion/services.py::dump_data
     Assertion: ``"00:10:00"`` for 600 s and ``"01:02:03"`` for 3723 s.
     """
-    target = {"entity_id": ["binary_sensor.a"]}
+    stored = {"presence": {"entity_id": ["binary_sensor.a"]}, CONF_ACTIVITY_LIGHTS: {"entity_id": ["light.b"]}}
 
-    assert dump_data("k", {"presence": target, "activity": target, "delay": 600})["data"]["delay"] == "00:10:00"
-    assert dump_data("k", {"presence": target, "activity": target, "delay": 3723})["data"]["delay"] == "01:02:03"
+    assert dump_data("k", {**stored, CONF_DELAY: 600})["data"]["delay"] == "00:10:00"
+    assert dump_data("k", {**stored, CONF_DELAY: 3723})["data"]["delay"] == "01:02:03"
 
 
 @pytest.mark.parametrize(
@@ -158,19 +198,29 @@ def test_dump_data_renders_hms_delay() -> None:
     [
         (
             "f1-entry",
-            {"presence": {"entity_id": "binary_sensor.a"}, "activity": {"entity_id": "light.b"}, "delay": "00:10:00"},
-            {"presence": {"entity_id": ["binary_sensor.a"]}, "activity": {"entity_id": ["light.b"]}, "delay": 600},
+            {
+                "presence": {"entity_id": "binary_sensor.a"},
+                CONF_ACTIVITY_LIGHTS: {"entity_id": "light.b"},
+                CONF_ACTIVITY_SWITCHES: {"entity_id": "switch.c"},
+                "delay": "00:10:00",
+            },
+            {
+                "presence": {"entity_id": ["binary_sensor.a"]},
+                CONF_ACTIVITY_LIGHTS: {"entity_id": ["light.b"]},
+                CONF_ACTIVITY_SWITCHES: {"entity_id": ["switch.c"]},
+                "delay": 600,
+            },
         ),
         (
             "kitchen",
             {
                 "presence": {"entity_id": ["binary_sensor.a", "binary_sensor.c"], "area_id": "kitchen"},
-                "activity": {"entity_id": ["light.b"]},
+                CONF_ACTIVITY_LIGHTS: {"entity_id": "light.b"},
                 "delay": 90,
             },
             {
                 "presence": {"entity_id": ["binary_sensor.a", "binary_sensor.c"], "area_id": ["kitchen"]},
-                "activity": {"entity_id": ["light.b"]},
+                CONF_ACTIVITY_LIGHTS: {"entity_id": ["light.b"]},
                 "delay": 90,
             },
         ),
@@ -181,7 +231,7 @@ def test_dump_data_renders_hms_delay() -> None:
                     "area_id": "kitchen",
                     "exclude": {"entity_id": ["binary_sensor.a"], "label_id": "no_occupancy_fusion"},
                 },
-                "activity": {"device_id": "dev1", "floor_id": "f0"},
+                CONF_ACTIVITY_SWITCHES: {"device_id": "dev1", "floor_id": "f0"},
                 "delay": {"minutes": 10, "seconds": 5},
             },
             {
@@ -189,7 +239,7 @@ def test_dump_data_renders_hms_delay() -> None:
                     "area_id": ["kitchen"],
                     "exclude": {"entity_id": ["binary_sensor.a"], "label_id": ["no_occupancy_fusion"]},
                 },
-                "activity": {"device_id": ["dev1"], "floor_id": ["f0"]},
+                CONF_ACTIVITY_SWITCHES: {"device_id": ["dev1"], "floor_id": ["f0"]},
                 "delay": 605,
             },
         ),

@@ -3,8 +3,8 @@
 **Occupancy Fusion** is a lingering-occupancy sensor: per group it exposes
 `binary_sensor.<group>_lingering_occupancy`, which stays on while the
 room is occupied and for a configurable delay after the last activity,
-then turns off. The countdown survives a restart and a lamp switched on
-manually is guaranteed its full delay. The integration switches nothing
+then turns off. The countdown survives a restart and a tracked lamp switched
+on manually is guaranteed its full delay. The integration switches nothing
 itself; react to the sensor in an automation. See
 [custom_components/occupancy_fusion/README.md](custom_components/occupancy_fusion/README.md)
 for details.
@@ -32,8 +32,19 @@ Copy `custom_components/occupancy_fusion/` into
 ## Quick start
 
 1. Settings → Devices & services → Occupancy Fusion → **Add group**: pick
-   a presence sensor (a motion or occupancy binary sensor), the activity
-   (the room's lights, an area or a label) and a delay.
+   a presence target (motion or occupancy binary sensors) and a delay.
+   Optionally set **Activity: lights** (`activity_lights`) and/or
+   **Activity: switches** (`activity_switches`). Pick an Area and exclude
+   any entities you don't want to track, for example:
+
+   ```yaml
+   activity_lights: {area_id: kitchen, exclude: {entity_id: light.kitchen_night}}
+   ```
+
+   Only lights and switches in their respective targets count as activity.
+   For other domains, call `occupancy_fusion.ping` from an automation to
+   extend a running countdown.
+
 2. Add a branch to your room automation on the group's sensor: trigger
    `occupancy.cleared` on `binary_sensor.<group>_lingering_occupancy`,
    then turn the lights off. See

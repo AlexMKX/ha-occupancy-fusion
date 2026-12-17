@@ -15,7 +15,7 @@ from homeassistant.helpers.selector import (
     TargetSelectorConfig,
 )
 
-from .const import CONF_ACTIVITY, CONF_DELAY, CONF_PRESENCE, DOMAIN, SUBENTRY_GROUP
+from .const import ACTIVITY_DOMAINS, CONF_DELAY, CONF_PRESENCE, DOMAIN, SUBENTRY_GROUP
 from .services import GROUP_NAME_VALIDATOR, TARGET_SCHEMA, group_data
 
 if TYPE_CHECKING:
@@ -30,7 +30,10 @@ CONF_NAME = "name"
 GROUP_FIELDS = vol.Schema(
     {
         vol.Required(CONF_PRESENCE): TargetSelector(TargetSelectorConfig(entity={"domain": "binary_sensor"})),
-        vol.Required(CONF_ACTIVITY): TargetSelector(TargetSelectorConfig()),
+        **{
+            vol.Optional(field): TargetSelector(TargetSelectorConfig(entity={"domain": domain}))
+            for field, domain in ACTIVITY_DOMAINS.items()
+        },
         vol.Required(CONF_DELAY): DurationSelector(DurationSelectorConfig(enable_day=True)),
     }
 )
@@ -55,7 +58,7 @@ def _duration_dict(seconds: int) -> dict[str, int]:
 # per field so the error carries the field's name.
 FIELD_VALIDATORS = {
     CONF_PRESENCE: TARGET_SCHEMA,
-    CONF_ACTIVITY: TARGET_SCHEMA,
+    **dict.fromkeys(ACTIVITY_DOMAINS, TARGET_SCHEMA),
     CONF_DELAY: cv.positive_time_period,
 }
 
@@ -71,8 +74,11 @@ def _validate(user_input: Mapping[str, Any]) -> dict[str, Any]:
     """
     validated = {}
     for field, check in FIELD_VALIDATORS.items():
+        value = user_input.get(field)
+        if field in ACTIVITY_DOMAINS and (value is None or value == {}):
+            continue
         # A one-key schema, so the raised error's path names the field.
-        validated[field] = vol.Schema({vol.Required(field): check})({field: user_input[field]})[field]
+        validated[field] = vol.Schema({vol.Required(field): check})({field: value})[field]
     return group_data(validated)
 
 

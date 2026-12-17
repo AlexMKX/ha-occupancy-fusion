@@ -23,13 +23,15 @@
           "data": {
             "name": "Name",
             "presence": "Presence",
-            "activity": "Activity",
+            "activity_lights": "Activity: lights",
+            "activity_switches": "Activity: switches",
             "delay": "Delay"
           },
           "data_description": {
             "name": "Name of the group; also names its entities.",
             "presence": "Binary sensors whose on state means the room is occupied.",
-            "activity": "Entities whose off-to-on transition restarts the lingering timer.",
+            "activity_lights": "Lights whose off-to-on transition restarts the lingering timer.",
+            "activity_switches": "Switches whose off-to-on transition restarts the lingering timer.",
             "delay": "How long occupancy lingers after the last activity."
           }
         },
@@ -37,12 +39,14 @@
           "title": "Reconfigure group",
           "data": {
             "presence": "Presence",
-            "activity": "Activity",
+            "activity_lights": "Activity: lights",
+            "activity_switches": "Activity: switches",
             "delay": "Delay"
           },
           "data_description": {
             "presence": "Binary sensors whose on state means the room is occupied.",
-            "activity": "Entities whose off-to-on transition restarts the lingering timer.",
+            "activity_lights": "Lights whose off-to-on transition restarts the lingering timer.",
+            "activity_switches": "Switches whose off-to-on transition restarts the lingering timer.",
             "delay": "How long occupancy lingers after the last activity."
           }
         }
@@ -89,9 +93,13 @@
           "name": "Presence",
           "description": "Binary sensors whose on state means the room is occupied."
         },
-        "activity": {
-          "name": "Activity",
-          "description": "Entities whose off-to-on transition restarts the lingering timer."
+        "activity_lights": {
+          "name": "Activity: lights",
+          "description": "Lights whose off-to-on transition restarts the lingering timer."
+        },
+        "activity_switches": {
+          "name": "Activity: switches",
+          "description": "Switches whose off-to-on transition restarts the lingering timer."
         },
         "delay": {
           "name": "Delay",

@@ -9,11 +9,16 @@ import pytest
 from homeassistant.core import CoreState
 
 from custom_components.occupancy_fusion.binary_sensor import LingeringOccupancySensor
+from custom_components.occupancy_fusion.const import CONF_ACTIVITY_LIGHTS, CONF_ACTIVITY_SWITCHES
 from custom_components.occupancy_fusion.runtime import LingeringGroup
 
 NOW = datetime(2026, 12, 17, tzinfo=UTC)
 DELAY = timedelta(seconds=60)
 OWN_ID = "binary_sensor.kitchen_lingering_occupancy"
+MOTION = "binary_sensor.motion"
+LAMP = "light.lamp"
+# What HA resolves an ``area_id: kitchen`` target to: every entity in the area.
+AREA = {LAMP, "switch.fan", "binary_sensor.area_motion", "sensor.temperature", "button.restart"}
 
 
 def state(value, **attributes):
@@ -23,7 +28,13 @@ def state(value, **attributes):
 
 @pytest.fixture
 async def runtime(hass, monkeypatch):
-    """Keep time controlled while exercising filters and snapshot callbacks."""
+    """Keep time controlled while exercising filters and snapshot callbacks.
+
+    ``track`` doubles :func:`async_track_target_selector_state_change_event`:
+    it runs the runtime's ``entity_filter`` like HA does and dispatches a
+    state change only to subscriptions whose tracked set contains the entity,
+    exactly like HA's own ``state_change_listener``.
+    """
     clock = [NOW]
     states = {}
     subscriptions = []
@@ -42,58 +53,63 @@ async def runtime(hass, monkeypatch):
     hass.states.get.side_effect = states.get
 
     async def track(_hass, selection, action, *, entity_filter, on_entities_update):
-        entities = entity_filter(set(selection["entity_id"]))
+        selected = AREA if selection.get("area_id") else set(selection["entity_id"])
+        entities = entity_filter(selected)
         snapshot = {eid: states.get(eid) for eid in entities}
-        unsub = MagicMock()
-        subscriptions.append(SimpleNamespace(action=action, entities=entities, unsubscribe=unsub))
+        sub = SimpleNamespace(entities=entities, unsubscribe=MagicMock(), fire=action)
+        subscriptions.append(sub)
         if on_entities_update:
             on_entities_update(entities, set(), snapshot)
-        return unsub
+        return sub.unsubscribe
 
-    def run_job(job, *args):
-        task = asyncio.create_task(job.target(*args))
+    def create_task(coro):
+        task = asyncio.create_task(coro)
         tasks.append(task)
         return task
+
+    async def settle():
+        """Let refresh tasks created by the runtime run to completion."""
+        if tasks:
+            await asyncio.gather(*tasks)
 
     async def started():
         hass.state = CoreState.running
         listener = hass.bus.async_listen_once.call_args.args[1]
         listener(None)
-        if tasks:
-            await asyncio.gather(*tasks)
+        await settle()
 
-    def make_group():
+    def make_group(activity=None):
         group = LingeringGroup(
             hass,
             name="Kitchen",
-            presence={"entity_id": ["binary_sensor.motion"]},
-            activity={"entity_id": ["light.lamp"]},
+            presence={"entity_id": [MOTION]},
+            activity={CONF_ACTIVITY_LIGHTS: {"entity_id": [LAMP]}} if activity is None else activity,
             delay=DELAY,
         )
+        subscriptions.clear()
         groups.append(group)
         return group
 
-    def activity(*, old=None, new=None):
-        subscription = next(sub for sub in reversed(subscriptions) if "light.lamp" in sub.entities)
-        subscription.action(
-            SimpleNamespace(
-                state_change_event=SimpleNamespace(
-                    data={
-                        "entity_id": "light.lamp",
-                        "old_state": old if old is not None else state("off"),
-                        "new_state": new if new is not None else state("on"),
-                    }
-                )
-            )
+    def fire(entity_id=LAMP, *, old=None, new=None):
+        """Dispatch a state change only to active subscribers, with the current snapshot."""
+        old = old if old is not None else states.get(entity_id, state("off"))
+        new = new if new is not None else state("on")
+        states[entity_id] = new
+        event = SimpleNamespace(
+            state_change_event=SimpleNamespace(data={"entity_id": entity_id, "old_state": old, "new_state": new}),
         )
+        for sub in subscriptions:
+            if entity_id in sub.entities and not sub.unsubscribe.called:
+                event.targeted_entity_states = {eid: states.get(eid) for eid in sub.entities}
+                sub.fire(event)
 
     monkeypatch.setattr("custom_components.occupancy_fusion.runtime.dt_util.utcnow", lambda: clock[0])
     monkeypatch.setattr(
         "custom_components.occupancy_fusion.runtime.async_track_target_selector_state_change_event", track
     )
     monkeypatch.setattr("custom_components.occupancy_fusion.runtime.async_track_point_in_utc_time", timer)
-    hass.async_run_hass_job.side_effect = run_job
-    hass.async_create_task.side_effect = asyncio.create_task
+    hass.async_run_hass_job.side_effect = lambda job, *args: create_task(job.target(*args))
+    hass.async_create_task.side_effect = create_task
     yield SimpleNamespace(
         group=make_group(),
         make_group=make_group,
@@ -103,11 +119,79 @@ async def runtime(hass, monkeypatch):
         timer=timer,
         timer_cancellations=timer_cancellations,
         started=started,
-        activity=activity,
+        settle=settle,
+        fire=fire,
         hass=hass,
     )
     for group in groups:
         await group.async_stop()
+
+
+async def test_area_activity_tracks_only_its_own_domain_per_field(runtime):
+    """Area-resolved activity tracks lights and switches only, each in its own tracker.
+
+    Validates: the runtime domain filter is the real guarantee behind the
+    picker's selector filter, so a motion sensor, a temperature sensor or a
+    button in the area never counts as activity; only the lights tracker's
+    ``off -> on`` extends the deadline.
+    Code: custom_components/occupancy_fusion/runtime.py::tracked_entities / LingeringGroup._subscribe
+    Assertion: lights tracker tracks ``light.lamp`` only, switches tracker
+    ``switch.fan`` only, presence ``binary_sensor.motion``; a binary_sensor
+    ``off -> on`` in the area leaves the deadline unchanged; a light's extends it.
+    """
+    group = runtime.make_group(
+        {field: {"area_id": "kitchen"} for field in (CONF_ACTIVITY_LIGHTS, CONF_ACTIVITY_SWITCHES)}
+    )
+    await group.async_start(OWN_ID, None)
+    runtime.clock[0] += timedelta(seconds=30)
+
+    assert {frozenset(sub.entities) for sub in runtime.subscriptions} == {
+        frozenset({MOTION}),
+        frozenset({LAMP}),
+        frozenset({"switch.fan"}),
+    }
+
+    runtime.fire("binary_sensor.area_motion")
+    assert group.state.deadline == NOW + DELAY
+
+    runtime.fire(LAMP)
+    assert group.state.deadline == runtime.clock[0] + DELAY
+
+    runtime.clock[0] += timedelta(seconds=30)
+    runtime.fire("switch.fan")
+    assert group.state.deadline == runtime.clock[0] + DELAY
+
+
+async def test_absent_activity_field_creates_no_tracker_and_presence_only_works(runtime):
+    """A group without activity fields is presence-only: no tracker, seed/presence/ping intact.
+
+    Validates: "no tracker is created for an absent field" and the presence
+    path plus first-run seed and ping are unchanged without any activity.
+    Code: custom_components/occupancy_fusion/runtime.py::LingeringGroup._subscribe / ping
+    Assertion: exactly one subscription (presence); seed grants one delay;
+    presence on then off re-arms the countdown; ping extends it.
+    """
+    group = runtime.make_group({})
+    await group.async_start(OWN_ID, None)
+
+    assert [sub.entities for sub in runtime.subscriptions] == [{MOTION}]
+    assert group.state.deadline == NOW + DELAY
+    assert LingeringOccupancySensor(group, "subentry").is_on is True
+
+    runtime.clock[0] += timedelta(seconds=10)
+    runtime.fire(MOTION, new=state("on"))
+    assert group.state.presence_on is True
+    assert LingeringOccupancySensor(group, "subentry").is_on is True
+
+    runtime.clock[0] += timedelta(seconds=10)
+    runtime.fire(MOTION, new=state("off"))
+    assert group.state.presence_on is False
+    assert group.state.deadline == runtime.clock[0] + DELAY
+
+    runtime.clock[0] += timedelta(seconds=10)
+    await LingeringOccupancySensor(group, "subentry").async_ping()
+    assert group.state.deadline == runtime.clock[0] + DELAY
+    assert len(runtime.subscriptions) == 1
 
 
 @pytest.mark.parametrize("presence_on", [False, True])
@@ -118,14 +202,14 @@ async def test_occupancy_attributes_restore_exact_deadline_and_presence(runtime,
     original.state.set_presence(presence_on, NOW)
     sensor = LingeringOccupancySensor(original, "subentry")
     restored = runtime.make_group()
-    runtime.states["binary_sensor.motion"] = state("on" if presence_on else "off")
+    runtime.states[MOTION] = state("on" if presence_on else "off")
 
     await restored.async_start(OWN_ID, state(sensor.state, **sensor.extra_state_attributes))
 
     assert restored.state.deadline == original.state.deadline
     assert restored.state.presence_on is presence_on
     runtime.clock[0] += timedelta(seconds=30)
-    runtime.states["light.lamp"] = state("on")
+    runtime.states[LAMP] = state("on")
     await runtime.started()
     assert restored.state.deadline == original.state.deadline
 
@@ -134,14 +218,14 @@ async def test_occupancy_attributes_restore_exact_deadline_and_presence(runtime,
 async def test_first_run_seeds_before_late_activity_arrives(runtime, initial_activity):
     """No saved state grants one delay even before MQTT republishes after STARTED."""
     if initial_activity is not None:
-        runtime.states["light.lamp"] = state(initial_activity)
+        runtime.states[LAMP] = state(initial_activity)
     await runtime.group.async_start(OWN_ID, None)
     assert runtime.group.state.deadline == NOW + DELAY
     runtime.clock[0] += timedelta(seconds=30)
 
     await runtime.started()
 
-    runtime.states["light.lamp"] = state("on")
+    runtime.states[LAMP] = state("on")
     assert runtime.group.state.deadline == NOW + DELAY
     assert LingeringOccupancySensor(runtime.group, "subentry").is_on is True
 
@@ -153,7 +237,7 @@ async def test_group_edges_do_not_extend_restored_deadline(runtime, group_side, 
     await runtime.group.async_start(OWN_ID, state("on", deadline=(NOW + DELAY).isoformat(), presence_on=False))
     runtime.clock[0] += timedelta(seconds=30)
 
-    runtime.activity(
+    runtime.fire(
         old=state("off", **({"entity_id": members} if group_side in ("old", "both") else {})),
         new=state("on", **({"entity_id": members} if group_side in ("new", "both") else {})),
     )
@@ -161,12 +245,47 @@ async def test_group_edges_do_not_extend_restored_deadline(runtime, group_side, 
     assert runtime.group.state.deadline == NOW + DELAY
 
 
+async def test_group_membership_change_resubscribes_only_that_field(runtime):
+    """A membership change in the lights tracker re-resolves lights, not switches or presence.
+
+    Validates: each activity field owns its tracker, so a refresh must not
+    duplicate or drop the other fields' subscriptions, and the new leaf must
+    be tracked by the refreshed subscription.
+    Code: custom_components/occupancy_fusion/runtime.py::LingeringGroup._activity_changed
+    Assertion: after one membership change the subscriptions are presence,
+    switches and one refreshed lights tracker covering the new leaf; the
+    membership edge itself is not activity.
+    """
+    group = runtime.make_group(
+        {CONF_ACTIVITY_LIGHTS: {"entity_id": ["light.group"]}, CONF_ACTIVITY_SWITCHES: {"entity_id": ["switch.fan"]}}
+    )
+    runtime.states["light.group"] = state("on", entity_id=[LAMP])
+    await group.async_start(OWN_ID, None)
+    runtime.clock[0] += timedelta(seconds=30)
+    assert sorted(len(sub.entities) for sub in runtime.subscriptions) == [1, 1, 2]
+
+    lights = next(sub for sub in runtime.subscriptions if "light.group" in sub.entities)
+    runtime.fire("light.group", new=state("on", entity_id=[LAMP, "light.new"]))
+    await runtime.settle()
+
+    lights.unsubscribe.assert_called_once()
+    assert {frozenset(sub.entities) for sub in runtime.subscriptions if not sub.unsubscribe.called} == {
+        frozenset({MOTION}),
+        frozenset({"switch.fan"}),
+        frozenset({"light.group", LAMP, "light.new"}),
+    }
+    assert len(runtime.subscriptions) == 4
+    assert group.state.deadline == NOW + DELAY
+    runtime.fire("light.new")
+    assert group.state.deadline == runtime.clock[0] + DELAY
+
+
 async def test_setup_during_starting_waits_for_started(runtime):
     """HA considers starting 'is_running', but late entities still need resolution."""
     runtime.hass.state = CoreState.starting
     runtime.hass.is_running = True
     await runtime.group.async_start(OWN_ID, None)
-    runtime.states["light.lamp"] = state("on")
+    runtime.states[LAMP] = state("on")
 
     await runtime.started()
 
@@ -176,7 +295,7 @@ async def test_setup_during_starting_waits_for_started(runtime):
 async def test_activity_schedules_expiry_and_firing_it_clears_occupancy(runtime):
     """The timer must use the state machine deadline and clear its entity on expiry."""
     await runtime.group.async_start(OWN_ID, None)
-    runtime.activity()
+    runtime.fire()
     sensor = LingeringOccupancySensor(runtime.group, "subentry")
     _, expire, deadline = runtime.timer.call_args.args
     assert deadline == NOW + DELAY
@@ -191,9 +310,9 @@ async def test_activity_schedules_expiry_and_firing_it_clears_occupancy(runtime)
 
 async def test_elapsed_deadline_frozen_by_presence_does_not_reschedule(runtime):
     """An occupied group's elapsed deadline cannot generate an immediate timer loop."""
-    runtime.states["binary_sensor.motion"] = state("on")
+    runtime.states[MOTION] = state("on")
     await runtime.group.async_start(OWN_ID, None)
-    runtime.activity()
+    runtime.fire()
     _, expire, deadline = runtime.timer.call_args.args
     calls = runtime.timer.call_count
     runtime.clock[0] = deadline
@@ -208,7 +327,7 @@ async def test_elapsed_deadline_frozen_by_presence_does_not_reschedule(runtime):
 async def test_entity_ping_extends_running_countdown(runtime):
     """The entity service method must call the runtime, not be a disconnected stub."""
     await runtime.group.async_start(OWN_ID, None)
-    runtime.activity()
+    runtime.fire()
     runtime.clock[0] += timedelta(seconds=30)
 
     await LingeringOccupancySensor(runtime.group, "subentry").async_ping()
@@ -218,15 +337,18 @@ async def test_entity_ping_extends_running_countdown(runtime):
 
 
 async def test_stop_cancels_timer_trackers_and_start_listener(runtime):
-    """Unloading before startup must not leave callbacks that can revive the group."""
-    await runtime.group.async_start(OWN_ID, None)
-    runtime.activity()
+    """Unloading before startup must not leave callbacks that can revive a group."""
+    group = runtime.make_group(
+        {CONF_ACTIVITY_LIGHTS: {"entity_id": [LAMP]}, CONF_ACTIVITY_SWITCHES: {"entity_id": ["switch.fan"]}}
+    )
+    await group.async_start(OWN_ID, None)
+    runtime.fire()
     timer_unsub = runtime.timer_cancellations[-1]
 
-    await runtime.group.async_stop()
+    await group.async_stop()
 
     timer_unsub.assert_called_once()
-    assert runtime.subscriptions
+    assert len(runtime.subscriptions) == 3
     for subscription in runtime.subscriptions:
         subscription.unsubscribe.assert_called_once()
     runtime.hass.bus.async_listen_once.return_value.assert_called_once()

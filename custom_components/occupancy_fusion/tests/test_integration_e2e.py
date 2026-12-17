@@ -12,7 +12,7 @@ Conventions
 -----------
 - Every group uses ``DELAY`` (5 s, ``conftest_e2e.DELAY``); ``presence`` is
   ``binary_sensor.test_motion`` driven by ``input_boolean.test_motion_state``,
-  ``activity`` is a template light driven by an input boolean.
+  activity lights and switches are templates driven by input booleans.
 - The ``ha`` fixture removes every group before each test, and group changes
   reload the config entry, so each test first waits for the entities it uses.
 - Timing assertions are deliberately wide around the 5 s delay: a test fails
@@ -40,6 +40,7 @@ from conftest_e2e import (
     LIGHT_TOGGLE,
     MOTION,
     MOTION_TOGGLE,
+    SWITCH,
     HAInstance,
     occupancy_entity,
     until_entity,
@@ -48,25 +49,27 @@ from conftest_e2e import (
 pytestmark = pytest.mark.docker_e2e
 
 PRESENCE = {"entity_id": MOTION}
-ACTIVITY = {"entity_id": LIGHT}
+ACTIVITY_LIGHTS = {"entity_id": LIGHT}
 
 
 def _parse(value: str) -> datetime:
     return datetime.fromisoformat(value)
 
 
-async def make_group(ha: HAInstance, name: str, *, activity: object = ACTIVITY, delay: str | None = None) -> str:
+async def make_group(
+    ha: HAInstance, name: str, *, activity_lights: object = ACTIVITY_LIGHTS, delay: str | None = None
+) -> str:
     """Create a group and wait for its occupancy entity; return the entity id."""
     kwargs = {"delay": delay} if delay is not None else {}
-    await ha.set_group(name, presence=PRESENCE, activity=activity, **kwargs)
+    await ha.set_group(name, presence=PRESENCE, activity_lights=activity_lights, **kwargs)
     entity = occupancy_entity(name)
     await ha.wait_state(entity, "off")
     return entity
 
 
-async def turn_on_and_wait(ha: HAInstance, light_toggle: str, entity: str) -> float:
-    """Turn one activity light on and wait for occupancy; return the loop time it did."""
-    await ha.turn_on(light_toggle)
+async def turn_on_and_wait(ha: HAInstance, activity_entity: str, entity: str) -> float:
+    """Turn on an activity source and return the loop time when occupancy turns on."""
+    await ha.turn_on(activity_entity)
     await ha.wait_state(entity, "on", timeout=10)
     return asyncio.get_running_loop().time()
 
@@ -213,7 +216,7 @@ class TestLingeringOccupancy:
         entity = await make_group(
             ha,
             "excluded",
-            activity={"entity_id": LIGHT_GROUP, "exclude": {"entity_id": LIGHT_2}},
+            activity_lights={"entity_id": LIGHT_GROUP, "exclude": {"entity_id": LIGHT_2}},
         )
         await ha.turn_on("input_boolean.test_light_2_state")
         await ha.wait_state(LIGHT_2, "on")
@@ -221,6 +224,20 @@ class TestLingeringOccupancy:
         await assert_stays_off(ha, "excluded")
 
         await turn_on_and_wait(ha, LIGHT_TOGGLE, entity)
+
+    async def test_switch_activity_starts_countdown(self, ha: HAInstance) -> None:
+        """A switches-only activity target starts a countdown after the first-run seed has expired."""
+        name = "switch_activity"
+        await ha.set_group(name, presence=PRESENCE, activity_switches={"entity_id": SWITCH})
+        entity = occupancy_entity(name)
+        await ha.wait_state(entity, "off")
+        await ha.wait_state(until_entity(name), "unknown")
+
+        start = await turn_on_and_wait(ha, SWITCH, entity)
+
+        deadline = await ha.state_of(until_entity(name))
+        assert deadline is not None and _parse(deadline)
+        await assert_off_within(ha, entity, start, DELAY_SECONDS + 3)
 
     async def test_second_leaf_in_on_group_extends(self, ha: HAInstance) -> None:
         """A second leaf of an already-on group entity counts as new activity.
@@ -233,7 +250,7 @@ class TestLingeringOccupancy:
         occupancy still on at 6 s (the first deadline expired at 5 s) and off
         ~delay + slack after the second lamp.
         """
-        entity = await make_group(ha, "two_leaves", activity={"entity_id": LIGHT_GROUP})
+        entity = await make_group(ha, "two_leaves", activity_lights={"entity_id": LIGHT_GROUP})
         t_on = await turn_on_and_wait(ha, LIGHT_TOGGLE, entity)
 
         await asyncio.sleep(3)
@@ -260,7 +277,7 @@ class TestLingeringOccupancy:
         within 1 s.
         """
         # The long first-run seed is already on; no need to wait two minutes for idle.
-        await ha.set_group("restart", presence=PRESENCE, activity=ACTIVITY, delay="00:02:00")
+        await ha.set_group("restart", presence=PRESENCE, activity_lights=ACTIVITY_LIGHTS, delay="00:02:00")
         entity = occupancy_entity("restart")
         await ha.wait_state(entity, "on")
         await turn_on_and_wait(ha, LIGHT_TOGGLE, entity)
@@ -291,7 +308,7 @@ class TestGroupStorage:
         Assertion: both entities exist; ``dump_group`` before == ``dump_group`` after
         a ``set_group`` call with the dumped ``data``.
         """
-        await ha.set_group("f1-entry", presence=PRESENCE, activity={"entity_id": [LIGHT, LIGHT_2]})
+        await ha.set_group("f1-entry", presence=PRESENCE, activity_lights={"entity_id": [LIGHT, LIGHT_2]})
         await ha.wait_state(occupancy_entity("f1-entry"), "off")
         await ha.wait_state(until_entity("f1-entry"), "unknown")
 
@@ -334,7 +351,8 @@ class TestGroupStorage:
             {
                 "name": "from_ui",
                 "presence": {"entity_id": MOTION},
-                "activity": {"entity_id": LIGHT},
+                "activity_lights": {"entity_id": LIGHT},
+                "activity_switches": {"entity_id": SWITCH},
                 "delay": {"seconds": DELAY_SECONDS},
             },
         )
@@ -347,7 +365,7 @@ class TestGroupStorage:
     async def test_reconfigure_prefills_delay(self, ha: HAInstance) -> None:
         """The reconfigure form suggests the stored values and accepts them unchanged.
 
-        Validates: the ``reconfigure`` step pre-fills ``presence``, ``activity``
+        Validates: the ``reconfigure`` step pre-fills the presence and activity targets
         and ``delay`` (as a duration dict) from the stored subentry, and the
         frontend's suggested values pass validation. A non-zero delay here also
         proves seconds are converted, not echoed as ``0``.
@@ -356,7 +374,13 @@ class TestGroupStorage:
         "seconds": 0}`` for a 60 s group; submitting the suggestions unchanged
         ends in ``abort``/``reconfigure_successful`` with no ``errors``.
         """
-        await ha.set_group("reconf", presence=PRESENCE, activity=ACTIVITY, delay="00:01:00")
+        await ha.set_group(
+            "reconf",
+            presence=PRESENCE,
+            activity_lights=ACTIVITY_LIGHTS,
+            activity_switches={"entity_id": SWITCH},
+            delay="00:01:00",
+        )
         await ha.wait_state(occupancy_entity("reconf"), "on")
 
         form = await ha.start_subentry_flow(subentry_id=await ha.subentry_id("reconf"))
@@ -365,7 +389,8 @@ class TestGroupStorage:
         suggested = ha.field_suggestions(form)
         assert suggested["delay"] == {"days": 0, "hours": 0, "minutes": 1, "seconds": 0}
         assert suggested["presence"] == {"entity_id": [MOTION]}, suggested
-        assert suggested["activity"] == {"entity_id": [LIGHT]}, suggested
+        assert suggested["activity_lights"] == {"entity_id": [LIGHT]}, suggested
+        assert suggested["activity_switches"] == {"entity_id": [SWITCH]}, suggested
 
         result = await ha.submit_flow(form["flow_id"], suggested)
         assert result["type"] == "abort", result
@@ -381,6 +406,6 @@ class TestGroupStorage:
         Assertion: HTTP 400 and no ``group`` subentry or entity afterwards.
         """
         with pytest.raises(ClientResponseError) as err:
-            await ha.set_group("empty", presence={}, activity=ACTIVITY)
+            await ha.set_group("empty", presence={})
         assert err.value.status == 400
         assert not any(s["title"] == "empty" for s in await ha.subentries())
