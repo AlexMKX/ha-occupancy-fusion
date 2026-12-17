@@ -53,6 +53,7 @@ ignore_decorators = ["@callback", "@pytest.fixture"]
 # registered by the ``ConfigFlow(domain=...)`` decorator, not by reference.
 ignore_names = [
   "async_setup",
+  "CONFIG_SCHEMA",
   "OccupancyFusionConfigFlow",
   "config",
   "cls",

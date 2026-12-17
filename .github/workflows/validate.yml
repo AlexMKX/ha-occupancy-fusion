@@ -25,8 +25,8 @@ jobs:
         with:
           category: integration
           comment: false
-          # The brand asset, repository description, and topics are managed outside this repository.
-          ignore: brands description topics
+          # Brand asset, repository description, topics and license are managed outside this repository.
+          ignore: brands description topics license
 
   python:
     name: Python checks and unit tests
