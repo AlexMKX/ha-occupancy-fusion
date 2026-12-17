@@ -25,7 +25,10 @@ deterministic and testable.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from datetime import datetime, timedelta
 
 
 def is_activity_transition(old_state: str | None, new_state: str | None) -> bool:
@@ -78,7 +81,7 @@ class LingeringState:
         self.deadline = candidate
         return True
 
-    def set_presence(self, on: bool, now: datetime) -> None:
+    def set_presence(self, on: bool, now: datetime) -> None:  # noqa: FBT001 -- reads as the stored flag
         """Record the presence state; leaving (``True -> False``) extends."""
         if self.presence_on and not on:
             self._extend(now)
@@ -109,7 +112,9 @@ class LingeringState:
         if not self.presence_on and self.deadline is not None and self.deadline <= now:
             self.deadline = None
 
-    def restore(self, *, deadline: datetime | None, presence_on: bool, now: datetime) -> None:
+    def restore(
+        self, *, deadline: datetime | None, presence_on: bool, now: datetime
+    ) -> None:
         """Restore a persisted state after a restart.
 
         A deadline is kept only if it is still in the future, so occupancy

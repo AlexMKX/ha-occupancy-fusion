@@ -7,3 +7,6 @@ __pycache__/
 .ruff_cache/
 /remote
 .autoqa/
+/mutants/
+/.mypy_cache/
+/.coverage

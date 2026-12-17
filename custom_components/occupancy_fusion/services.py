@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
-import voluptuous as vol
+import probatio as vol
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import ServiceCall, SupportsResponse, split_entity_id
 from homeassistant.exceptions import ServiceValidationError
@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 
-def _target_schema(domain: str, *, required: bool) -> vol.All:
+def _target_schema(domain: str, *, required: bool) -> vol.All[Any]:
     domains = (domain,) if required else (domain, "group")
 
     def validate_target(target: dict[str, Any]) -> dict[str, Any]:
@@ -48,12 +48,17 @@ def _target_schema(domain: str, *, required: bool) -> vol.All:
                 msg = "Specify at least one target"
                 raise vol.Invalid(msg)
             return {}
-        if any(split_entity_id(eid)[0] not in domains for eid in target.get("entity_id", ())):
+        if any(
+            split_entity_id(eid)[0] not in domains
+            for eid in target.get("entity_id", ())
+        ):
             msg = f"Explicit entity_id target domains must be: {', '.join(domains)}"
             raise vol.Invalid(msg)
         return target
 
-    return vol.All(vol.Schema(cv.TARGET_FIELDS), cv.exclude_requires_target, validate_target)
+    return vol.All(
+        vol.Schema(cv.TARGET_FIELDS), cv.exclude_requires_target, validate_target
+    )
 
 
 def _whole_second_delay(delay: timedelta) -> timedelta:
@@ -65,7 +70,10 @@ def _whole_second_delay(delay: timedelta) -> timedelta:
 
 FIELD_VALIDATORS = {
     CONF_PRESENCE: _target_schema("binary_sensor", required=True),
-    **{field: _target_schema(domain, required=False) for field, domain in ACTIVITY_DOMAINS.items()},
+    **{
+        field: _target_schema(domain, required=False)
+        for field, domain in ACTIVITY_DOMAINS.items()
+    },
     CONF_DELAY: vol.All(cv.time_period, _whole_second_delay),
 }
 
@@ -92,7 +100,11 @@ def group_data(call_data: dict[str, Any]) -> dict[str, Any]:
     """
     return {
         CONF_PRESENCE: call_data[CONF_PRESENCE],
-        **{field: call_data[field] for field in ACTIVITY_DOMAINS if call_data.get(field)},
+        **{
+            field: call_data[field]
+            for field in ACTIVITY_DOMAINS
+            if call_data.get(field)
+        },
         CONF_DELAY: int(call_data[CONF_DELAY].total_seconds()),
     }
 
@@ -120,7 +132,9 @@ def dump_data(group_name: str, data: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _find_subentry(entry: ConfigEntry, group_name: str) -> ConfigSubentry | None:
-    return next((sub for sub in entry.subentries.values() if sub.unique_id == group_name), None)
+    return next(
+        (sub for sub in entry.subentries.values() if sub.unique_id == group_name), None
+    )
 
 
 def _get_subentry(entry: ConfigEntry, group_name: str) -> ConfigSubentry:
@@ -142,7 +156,9 @@ async def async_register_services(hass: HomeAssistant) -> None:
     def entry() -> ConfigEntry:
         entries = hass.config_entries.async_entries(DOMAIN)
         if not entries:
-            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="entry_not_found")
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="entry_not_found"
+            )
         return entries[0]
 
     async def handle_set_group(call: ServiceCall) -> None:
@@ -154,7 +170,13 @@ async def async_register_services(hass: HomeAssistant) -> None:
         if subentry is None:
             hass.config_entries.async_add_subentry(
                 config_entry,
-                ConfigSubentry(data=data, subentry_type=SUBENTRY_GROUP, title=group_name, unique_id=group_name),
+                ConfigSubentry(
+                    # Preserve the existing data object; HA reads it as a mapping.
+                    data=data,  # type: ignore[arg-type]
+                    subentry_type=SUBENTRY_GROUP,
+                    title=group_name,
+                    unique_id=group_name,
+                ),
             )
         else:
             hass.config_entries.async_update_subentry(config_entry, subentry, data=data)
@@ -170,8 +192,16 @@ async def async_register_services(hass: HomeAssistant) -> None:
         group_name = call.data[CONF_GROUP_NAME]
         return dump_data(group_name, _get_subentry(entry(), group_name).data)
 
-    async_register_admin_service(hass, DOMAIN, SERVICE_SET_GROUP, handle_set_group, schema=SET_GROUP_SCHEMA)
-    async_register_admin_service(hass, DOMAIN, SERVICE_DELETE_GROUP, handle_delete_group, schema=GROUP_NAME_SCHEMA)
+    async_register_admin_service(
+        hass, DOMAIN, SERVICE_SET_GROUP, handle_set_group, schema=SET_GROUP_SCHEMA
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_DELETE_GROUP,
+        handle_delete_group,
+        schema=GROUP_NAME_SCHEMA,
+    )
     async_register_admin_service(
         hass,
         DOMAIN,

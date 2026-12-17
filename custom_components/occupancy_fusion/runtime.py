@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import logging
 from asyncio import CancelledError, Task
-from collections.abc import Callable, Mapping
 from contextlib import suppress
-from datetime import datetime, timedelta
 from functools import partial
+from typing import TYPE_CHECKING
 
 from homeassistant.const import ATTR_DEVICE_CLASS, STATE_ON
 from homeassistant.core import HomeAssistant, State, callback
@@ -25,10 +24,18 @@ from homeassistant.util import dt as dt_util
 from .const import ACTIVITY_DOMAINS, CONF_PRESENCE, DOMAIN, PRESENCE_DEVICE_CLASSES
 from .lingering import LingeringState, is_activity_transition
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
+    from datetime import datetime, timedelta
+
+    from homeassistant.helpers.typing import ConfigType
+
 _LOGGER = logging.getLogger(__name__)
 
 
-def expand_group_targets(hass: HomeAssistant, entity_ids: list[str], *, visited: set[str] | None = None) -> list[str]:
+def expand_group_targets(
+    hass: HomeAssistant, entity_ids: list[str], *, visited: set[str] | None = None
+) -> list[str]:
     """Recursively expand any group-like targets to their leaves.
 
     A list or tuple ``entity_id`` attribute identifies a group, including
@@ -52,7 +59,9 @@ def expand_group_targets(hass: HomeAssistant, entity_ids: list[str], *, visited:
         visited.add(eid)
 
         state = hass.states.get(eid)
-        if state is None or not isinstance(children := state.attributes.get("entity_id"), list | tuple):
+        if state is None or not isinstance(
+            children := state.attributes.get("entity_id"), list | tuple
+        ):
             seen.append(eid)
             return
 
@@ -65,12 +74,13 @@ def expand_group_targets(hass: HomeAssistant, entity_ids: list[str], *, visited:
     return seen
 
 
-def tracked_entities(
+# Keep the separate activity and presence policies with their shared API.
+def tracked_entities(  # noqa: C901, PLR0913
     hass: HomeAssistant,
     entities: set[str],
     *,
     field: str,
-    selection: dict,
+    selection: ConfigType,
     watched: set[str] | None = None,
     feedback_groups: set[str] | None = None,
 ) -> set[str]:
@@ -97,7 +107,10 @@ def tracked_entities(
                 device_class = state.attributes.get(ATTR_DEVICE_CLASS)
             else:
                 continue
-            if not isinstance(device_class, str) or device_class not in PRESENCE_DEVICE_CLASSES:
+            if (
+                not isinstance(device_class, str)
+                or device_class not in PRESENCE_DEVICE_CLASSES
+            ):
                 continue
 
         members: set[str] = set()
@@ -105,7 +118,8 @@ def tracked_entities(
         if watched is not None:
             watched.update(members)
         if any(
-            (member := registry.async_get(eid)) is not None and member.platform == DOMAIN
+            (member := registry.async_get(eid)) is not None
+            and member.platform == DOMAIN
             for eid in members - {entity_id}
         ):
             if feedback_groups is not None:
@@ -119,7 +133,13 @@ class LingeringGroup:
     """Own target subscriptions, one expiry timer, and the pure occupancy state."""
 
     def __init__(
-        self, hass: HomeAssistant, *, name: str, presence: dict, activity: Mapping[str, dict], delay: timedelta
+        self,
+        hass: HomeAssistant,
+        *,
+        name: str,
+        presence: ConfigType,
+        activity: Mapping[str, ConfigType],
+        delay: timedelta,
     ) -> None:
         """Create an inactive group; its occupancy entity supplies restore state."""
         self.hass = hass
@@ -185,7 +205,8 @@ class LingeringGroup:
         for field in self._selections:
             await self._subscribe(field)
 
-    async def _subscribe(self, field: str) -> None:
+    # Keep callback setup and the tracker handoff together to preserve their order.
+    async def _subscribe(self, field: str) -> None:  # noqa: C901
         if self._stopped:
             return
         selection = self._selections[field]
@@ -212,7 +233,12 @@ class LingeringGroup:
             watched: set[str] = set()
             feedback: set[str] = set()
             result = tracked_entities(
-                self.hass, entities, field=field, selection=selection, watched=watched, feedback_groups=feedback
+                self.hass,
+                entities,
+                field=field,
+                selection=selection,
+                watched=watched,
+                feedback_groups=feedback,
             )
             for entity_id in sorted(feedback - warned_feedback):
                 _LOGGER.warning(
@@ -224,7 +250,9 @@ class LingeringGroup:
             warned_feedback.update(feedback)
             # HA skips on_entities_update if only which watched entities count as presence changed.
             if presence and watched == watched_entities and result != counted_entities:
-                self._presence_updated(result, {eid: self.hass.states.get(eid) for eid in result})
+                self._presence_updated(
+                    result, {eid: self.hass.states.get(eid) for eid in result}
+                )
             counted_entities.clear()
             counted_entities.update(result)
             watched_entities = watched
@@ -238,7 +266,9 @@ class LingeringGroup:
             return watched
 
         @callback
-        def on_entities_update(_added: set[str], _removed: set[str], states: Mapping[str, State | None]) -> None:
+        def on_entities_update(
+            _added: set[str], _removed: set[str], states: Mapping[str, State | None]
+        ) -> None:
             self._presence_updated(counted_entities, states)
 
         unsub = await async_track_target_selector_state_change_event(
@@ -262,20 +292,32 @@ class LingeringGroup:
             self._presence_updated(set(), {})
 
     @callback
-    def _presence_updated(self, entities: set[str], states: Mapping[str, State | None]) -> None:
+    def _presence_updated(
+        self, entities: set[str], states: Mapping[str, State | None]
+    ) -> None:
         self.state.set_presence(
-            any((state := states.get(eid)) is not None and state.state == STATE_ON for eid in entities),
+            any(
+                (state := states.get(eid)) is not None and state.state == STATE_ON
+                for eid in entities
+            ),
             dt_util.utcnow(),
         )
         self._changed()
 
     @callback
-    def _presence_changed(self, entities: set[str], data: TargetStateChangedData) -> None:
+    def _presence_changed(
+        self, entities: set[str], data: TargetStateChangedData
+    ) -> None:
         event = data.state_change_event.data
         old, new = event["old_state"], event["new_state"]
-        if self._refresh_on_membership_change(CONF_PRESENCE, old, new) or event["entity_id"] not in entities:
+        if (
+            self._refresh_on_membership_change(CONF_PRESENCE, old, new)
+            or event["entity_id"] not in entities
+        ):
             return
-        if (old is not None and old.state == STATE_ON) != (new is not None and new.state == STATE_ON):
+        if (old is not None and old.state == STATE_ON) != (
+            new is not None and new.state == STATE_ON
+        ):
             _LOGGER.debug(
                 "Group %s: presence %s %s -> %s",
                 self.name,
@@ -286,27 +328,41 @@ class LingeringGroup:
         self._presence_updated(entities, data.targeted_entity_states)
 
     @callback
-    def _activity_changed(self, field: str, entities: set[str], data: TargetStateChangedData) -> None:
+    def _activity_changed(
+        self, field: str, entities: set[str], data: TargetStateChangedData
+    ) -> None:
         event = data.state_change_event.data
         old, new = event["old_state"], event["new_state"]
         self._refresh_on_membership_change(field, old, new)
         if event["entity_id"] not in entities:
             return
         is_group = any(
-            state is not None and isinstance(state.attributes.get("entity_id"), list | tuple) for state in (old, new)
+            state is not None
+            and isinstance(state.attributes.get("entity_id"), list | tuple)
+            for state in (old, new)
         )
-        if not is_group and is_activity_transition(old.state if old else None, new.state if new else None):
-            _LOGGER.debug("Group %s: activity accepted from %s", self.name, event["entity_id"])
+        if not is_group and is_activity_transition(
+            old.state if old else None, new.state if new else None
+        ):
+            _LOGGER.debug(
+                "Group %s: activity accepted from %s", self.name, event["entity_id"]
+            )
             self.state.activity(dt_util.utcnow())
             self._changed()
 
     @callback
-    def _refresh_on_membership_change(self, field: str, old: State | None, new: State | None) -> bool:
+    def _refresh_on_membership_change(
+        self, field: str, old: State | None, new: State | None
+    ) -> bool:
         membership_changed = (old.attributes.get("entity_id") if old else None) != (
             new.attributes.get("entity_id") if new else None
         )
-        if membership_changed and ((task := self._refresh_tasks.get(field)) is None or task.done()):
-            self._refresh_tasks[field] = self.hass.async_create_task(self._subscribe(field))
+        if membership_changed and (
+            (task := self._refresh_tasks.get(field)) is None or task.done()
+        ):
+            self._refresh_tasks[field] = self.hass.async_create_task(
+                self._subscribe(field)
+            )
         return membership_changed
 
     @callback
@@ -318,7 +374,9 @@ class LingeringGroup:
     @callback
     def _expire(self, now: datetime) -> None:
         self._timer_unsub = None
-        _LOGGER.debug("Group %s (%s): deadline reached at %s", self.name, self._own_entity_id, now)
+        _LOGGER.debug(
+            "Group %s (%s): deadline reached at %s", self.name, self._own_entity_id, now
+        )
         self.state.expire(now)
         self._changed()
 
@@ -329,7 +387,11 @@ class LingeringGroup:
             self._timer_unsub = None
         deadline = self.state.deadline
         # A frozen, elapsed deadline must not repeatedly schedule itself in the past.
-        if deadline is not None and (not self.state.presence_on or deadline > dt_util.utcnow()):
-            self._timer_unsub = async_track_point_in_utc_time(self.hass, self._expire, deadline)
+        if deadline is not None and (
+            not self.state.presence_on or deadline > dt_util.utcnow()
+        ):
+            self._timer_unsub = async_track_point_in_utc_time(
+                self.hass, self._expire, deadline
+            )
         for listener in tuple(self._listeners):
             listener()

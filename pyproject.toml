@@ -1,12 +1,103 @@
+[tool.ruff]
+target-version = "py314"
+extend-exclude = [".autoqa", "ha-test-kit", "mutants"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+  "COM812",  # conflicts with the formatter (trailing commas)
+  "ISC001",  # conflicts with the formatter (implicit string concatenation)
+  "D203",    # mutually exclusive with D211 (blank line before class docstring)
+  "D213",    # mutually exclusive with D212 (summary on first docstring line)
+  "CPY001",  # no copyright headers in this repository
+  "INP001",  # HA loads custom_components/<domain> as a namespace package (no __init__ above it)
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests assert behaviour and compare against literal expected values.
+"custom_components/occupancy_fusion/tests/**" = [
+  "S101",    # asserts are the point of tests
+  "PLR2004", # magic numbers are the expected deadlines under test
+  "FBT003",  # boolean positional values in tests read as the asserted state
+]
+# The ``runtime`` fixture assembles the HA double (states, subscriptions, clock, tasks) in one
+# Arrange block so each test reads top to bottom; splitting it hides the wiring it documents.
+"custom_components/occupancy_fusion/tests/test_group_runtime.py" = ["C901", "PLR0915"]
+# Explicit re-exports make these fixtures discoverable to pytest.
+"custom_components/occupancy_fusion/tests/conftest.py" = ["PLC0414"]
+# REST polling helpers have overall wall-clock budgets, not asyncio timeout arguments.
+"custom_components/occupancy_fusion/tests/conftest_e2e.py" = ["ASYNC109"]
+
+[tool.ruff.lint.pycodestyle]
+# Retain the existing hard cap on prose and string literals; formatting uses 88.
+max-line-length = 120
+
+[tool.mypy]
+python_version = "3.14"
+files = ["custom_components"]
+mypy_path = "."
+explicit_package_bases = true
+strict = true
+enable_error_code = ["ignore-without-code"]
+
+[tool.vulture]
+# Dead code: ruff covers unused imports and locals; vulture covers unused functions and classes.
+# Tests are excluded (as in ha-test-kit's config): pytest discovers or runs every test and
+# fixture, and mock attribute assignments (``side_effect=``) are read by unittest.mock.
+min_confidence = 60
+exclude = ["ha-test-kit", "mutants", ".autoqa", "*/tests/*"]
+ignore_decorators = ["@callback", "@pytest.fixture"]
+# Home Assistant calls these by name (platform setup, flow dispatcher, entity API, entity
+# service registered by name in binary_sensor.py); nothing in the repo references them.
+# ``config``/``cls`` are parameters of HA-mandated signatures; the config flow class is
+# registered by the ``ConfigFlow(domain=...)`` decorator, not by reference.
+ignore_names = [
+  "async_setup",
+  "OccupancyFusionConfigFlow",
+  "config",
+  "cls",
+  "async_setup_entry",
+  "async_unload_entry",
+  "async_migrate_entry",
+  "async_step_*",
+  "async_get_supported_subentry_types",
+  "async_added_to_hass",
+  "async_will_remove_from_hass",
+  "async_ping",
+  "VERSION",
+  "is_on",
+  "native_value",
+  "extra_state_attributes",
+  "_attr_*",
+]
+
 [tool.pytest.ini_options]
+# pytest itself is run by ha-test-kit (``-c ha-test-kit/pyproject.toml``);
+# this mirrors its settings so a bare ``pytest`` run matches.
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 pythonpath = ["."]
-testpaths = ["custom_components", "tests"]
+testpaths = ["custom_components"]
 python_files = ["test_*.py"]
-python_classes = ["Test*"]
-python_functions = ["test_*"]
+addopts = "--strict-markers"
 markers = [
   "e2e: marks tests as end-to-end tests (require running HA instance)",
   "docker_e2e: marks tests requiring a real HA instance in Docker (ha-test-kit)",
 ]
+
+[tool.coverage.run]
+source = ["custom_components"]
+branch = true
+omit = ["*/tests/*"]
+
+[tool.coverage.report]
+show_missing = true
+
+[tool.mutmut]
+source_paths = ["custom_components/occupancy_fusion/"]
+# Tests live under the source path, so mutmut copies them itself; pytest reads the root
+# pyproject.toml (copied by default), whose settings mirror ha-test-kit's.
+do_not_mutate = ["custom_components/occupancy_fusion/tests/*"]
+pytest_add_cli_args = ["-p", "no:cacheprovider"]
+# E2E needs a live HA; the unit suite must be self-contained.
+pytest_add_cli_args_test_selection = ["custom_components/occupancy_fusion/tests", "-m", "not docker_e2e"]

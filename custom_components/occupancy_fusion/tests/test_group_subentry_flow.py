@@ -20,18 +20,26 @@ Run:
 
 from __future__ import annotations
 
-from typing import Any
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock
 
+import probatio as vol
 import pytest
-import voluptuous as vol
 from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER, ConfigSubentry
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.selector import DurationSelector, DurationSelectorConfig
 
-from custom_components.occupancy_fusion.config_flow import FORM_SCHEMAS, GroupSubentryFlow, OccupancyFusionConfigFlow
+from custom_components.occupancy_fusion.config_flow import (
+    FORM_SCHEMAS,
+    GroupSubentryFlow,
+    OccupancyFusionConfigFlow,
+)
 
-STORED = {
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+STORED: dict[str, Any] = {
     "presence": {"entity_id": ["binary_sensor.a"]},
     "activity_lights": {"area_id": ["kitchen"]},
     "activity_switches": {"entity_id": ["switch.c"]},
@@ -48,7 +56,7 @@ ACTIVITY_FIELDS = ("activity_lights", "activity_switches")
 
 
 @pytest.mark.parametrize("name", ["", " ", "\t\n"])
-def test_add_form_rejects_blank_name(name) -> None:
+def test_add_form_rejects_blank_name(name: str) -> None:
     """The UI must not store a blank group title/unique id."""
     with pytest.raises(vol.Invalid):
         FORM_SCHEMAS["user"]({**FORM_INPUT, "name": name})
@@ -73,15 +81,27 @@ def _flow(source: str, subentry: ConfigSubentry | None = None) -> GroupSubentryF
     flow.hass = hass
     flow.flow_id = "flow1"
     flow.handler = ("entry1", "group")
-    flow.context = {"source": source, "subentry_id": "sub1"} if source == SOURCE_RECONFIGURE else {"source": source}
+    flow.context = (
+        {"source": source, "subentry_id": "sub1"}
+        if source == SOURCE_RECONFIGURE
+        else {"source": source}
+    )
     return flow
 
 
-def _suggested(form: dict[str, Any]) -> dict[str, Any]:
-    return {key.schema: (key.description or {}).get("suggested_value") for key in form["data_schema"].schema}
+def _suggested(form: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the suggested values of a FORM result's schema, keyed by field name."""
+    schema = form["data_schema"]
+    assert isinstance(schema, vol.Schema)
+    return {
+        key.schema: (key.description or {}).get("suggested_value")
+        for key in schema.schema
+    }
 
 
-@pytest.mark.parametrize(("field", "domain"), [("activity_lights", "light"), ("activity_switches", "switch")])
+@pytest.mark.parametrize(
+    ("field", "domain"), [("activity_lights", "light"), ("activity_switches", "switch")]
+)
 def test_activity_selectors_are_domain_filtered(field: str, domain: str) -> None:
     """Each activity field's picker offers its domain and old-style groups on both forms.
 
@@ -91,9 +111,15 @@ def test_activity_selectors_are_domain_filtered(field: str, domain: str) -> None
     Assertion: HA serialises an optional target selector scoped to this domain and ``group``.
     """
     for step in FORM_SCHEMAS.values():
-        marker, selector = next((key, selector) for key, selector in step.schema.items() if key.schema == field)
+        marker, selector = next(
+            (key, selector)
+            for key, selector in step.schema.items()
+            if key.schema == field
+        )
         assert isinstance(marker, vol.Optional)
-        assert selector.serialize() == {"selector": {"target": {"entity": [{"domain": [domain, "group"]}]}}}
+        assert selector.serialize() == {
+            "selector": {"target": {"entity": [{"domain": [domain, "group"]}]}}
+        }
 
 
 async def test_user_step_creates_subentry_in_storage_shape() -> None:
@@ -114,8 +140,12 @@ async def test_user_step_creates_subentry_in_storage_shape() -> None:
 
 
 @pytest.mark.parametrize("field", ACTIVITY_FIELDS)
-@pytest.mark.parametrize("empty", [{}, {"entity_id": []}, None], ids=["empty", "empty_ids", "absent"])
-async def test_user_step_empty_activity_stored_as_absent(field: str, empty) -> None:
+@pytest.mark.parametrize(
+    "empty", [{}, {"entity_id": []}, None], ids=["empty", "empty_ids", "absent"]
+)
+async def test_user_step_empty_activity_stored_as_absent(
+    field: str, empty: dict[str, Any] | None
+) -> None:
     """An empty or absent activity field is stored as absent, not as ``{}``.
 
     Validates: the target selector emits ``{}`` for a field the owner left
@@ -126,16 +156,28 @@ async def test_user_step_empty_activity_stored_as_absent(field: str, empty) -> N
     Assertion: CREATE_ENTRY whose ``data`` lacks the field and keeps the rest.
     """
     user_input = {key: value for key, value in FORM_INPUT.items() if key != field}
-    result = await _flow(SOURCE_USER).async_step_user({**user_input, field: empty} if empty is not None else user_input)
+    result = await _flow(SOURCE_USER).async_step_user(
+        {**user_input, field: empty} if empty is not None else user_input
+    )
 
     assert result["type"] == "create_entry"
-    assert set(result["data"]) == {"presence", "delay", *(other for other in ACTIVITY_FIELDS if other != field)}
+    assert set(result["data"]) == {
+        "presence",
+        "delay",
+        *(other for other in ACTIVITY_FIELDS if other != field),
+    }
 
 
 @pytest.mark.parametrize(
-    ("field", "other"), [("activity_lights", "activity_switches"), ("activity_switches", "activity_lights")]
+    ("field", "other"),
+    [
+        ("activity_lights", "activity_switches"),
+        ("activity_switches", "activity_lights"),
+    ],
 )
-async def test_user_step_exclude_only_activity_shows_field_error(field: str, other: str) -> None:
+async def test_user_step_exclude_only_activity_shows_field_error(
+    field: str, other: str
+) -> None:
     """An exclude-only activity target re-shows the form with the error on that field.
 
     Validates: the target selector accepts a lone ``exclude`` block while the
@@ -145,7 +187,9 @@ async def test_user_step_exclude_only_activity_shows_field_error(field: str, oth
     Assertion: FORM result with ``errors == {field: "invalid_target"}`` and the
     other activity field kept as a suggestion.
     """
-    result = await _flow(SOURCE_USER).async_step_user({**FORM_INPUT, field: {"exclude": {"entity_id": "light.a"}}})
+    result = await _flow(SOURCE_USER).async_step_user(
+        {**FORM_INPUT, field: {"exclude": {"entity_id": "light.a"}}}
+    )
 
     assert result["type"] == "form"
     assert result["step_id"] == "user"
@@ -181,7 +225,9 @@ async def test_user_step_empty_target_shows_field_error() -> None:
         ("delay", {"seconds": 0.5}, "invalid_delay"),
     ],
 )
-async def test_user_step_rejects_same_semantic_errors_as_service(field, value, error) -> None:
+async def test_user_step_rejects_same_semantic_errors_as_service(
+    field: str, value: object, error: str
+) -> None:
     """The UI must not store inputs the set_group service rejects."""
     result = await _flow(SOURCE_USER).async_step_user({**FORM_INPUT, field: value})
     assert result["type"] == "form"
@@ -196,7 +242,9 @@ async def test_user_step_negative_delay_errors_on_delay_field() -> None:
     Code: custom_components/occupancy_fusion/config_flow.py::GroupSubentryFlow.async_step_user
     Assertion: FORM result with ``errors == {"delay": "invalid_delay"}``.
     """
-    result = await _flow(SOURCE_USER).async_step_user({**FORM_INPUT, "delay": {"days": -1}})
+    result = await _flow(SOURCE_USER).async_step_user(
+        {**FORM_INPUT, "delay": {"days": -1}}
+    )
 
     assert result["type"] == "form"
     assert result["errors"] == {"delay": "invalid_delay"}
@@ -213,7 +261,7 @@ async def test_user_step_form_has_no_suggested_name() -> None:
     result = await _flow(SOURCE_USER).async_step_user(None)
 
     assert result["type"] == "form"
-    assert all("suggested_value" not in (key.description or {}) for key in result["data_schema"].schema)
+    assert all(value is None for value in _suggested(result).values())
 
 
 async def test_reconfigure_prefills_duration_as_dict_and_hides_name() -> None:
@@ -226,7 +274,12 @@ async def test_reconfigure_prefills_duration_as_dict_and_hides_name() -> None:
     Assertion: suggested ``delay == {"days": 0, "hours": 0, "minutes": 10, "seconds": 0}``
     re-validates through ``DurationSelector``; no ``name`` marker.
     """
-    subentry = ConfigSubentry(data=STORED, subentry_type="group", title="f1-entry", unique_id="f1-entry")
+    subentry = ConfigSubentry(
+        data=MappingProxyType(STORED),
+        subentry_type="group",
+        title="f1-entry",
+        unique_id="f1-entry",
+    )
     result = await _flow(SOURCE_RECONFIGURE, subentry).async_step_reconfigure(None)
 
     assert result["type"] == "form"
@@ -237,7 +290,9 @@ async def test_reconfigure_prefills_duration_as_dict_and_hides_name() -> None:
     assert (
         int(
             cv.positive_time_period(
-                DurationSelector(DurationSelectorConfig(enable_day=True))(suggested["delay"])
+                DurationSelector(DurationSelectorConfig(enable_day=True))(
+                    suggested["delay"]
+                )
             ).total_seconds()
         )
         == 600
@@ -256,7 +311,13 @@ async def test_reconfigure_untouched_submit_succeeds() -> None:
     the result is ABORT ``reconfigure_successful``; ``async_schedule_reload`` never called.
     """
     flow = _flow(
-        SOURCE_RECONFIGURE, ConfigSubentry(data=STORED, subentry_type="group", title="f1-entry", unique_id="f1-entry")
+        SOURCE_RECONFIGURE,
+        ConfigSubentry(
+            data=MappingProxyType(STORED),
+            subentry_type="group",
+            title="f1-entry",
+            unique_id="f1-entry",
+        ),
     )
     form = await flow.async_step_reconfigure(None)
     suggested = _suggested(form)
@@ -265,9 +326,12 @@ async def test_reconfigure_untouched_submit_succeeds() -> None:
 
     assert result["type"] == "abort"
     assert result["reason"] == "reconfigure_successful"
-    flow.hass.config_entries.async_update_subentry.assert_called_once()
-    assert flow.hass.config_entries.async_update_subentry.call_args.kwargs["data"] == STORED
-    flow.hass.config_entries.async_schedule_reload.assert_not_called()
+    update_subentry = cast("MagicMock", flow.hass).config_entries.async_update_subentry
+    update_subentry.assert_called_once()
+    assert update_subentry.call_args.kwargs["data"] == STORED
+    cast(
+        "MagicMock", flow.hass
+    ).config_entries.async_schedule_reload.assert_not_called()
 
 
 async def test_reconfigure_presence_only_group_keeps_activity_absent() -> None:
@@ -282,27 +346,50 @@ async def test_reconfigure_presence_only_group_keeps_activity_absent() -> None:
     """
     stored = {"presence": {"entity_id": ["binary_sensor.a"]}, "delay": 600}
     flow = _flow(
-        SOURCE_RECONFIGURE, ConfigSubentry(data=stored, subentry_type="group", title="presence_only", unique_id="p")
+        SOURCE_RECONFIGURE,
+        ConfigSubentry(
+            data=MappingProxyType(stored),
+            subentry_type="group",
+            title="presence_only",
+            unique_id="p",
+        ),
     )
     form = await flow.async_step_reconfigure(None)
     suggested = _suggested(form)
 
     assert all(suggested[field] is None for field in ACTIVITY_FIELDS)
-    result = await flow.async_step_reconfigure({key: value for key, value in suggested.items() if value is not None})
+    result = await flow.async_step_reconfigure(
+        {key: value for key, value in suggested.items() if value is not None}
+    )
 
     assert result["reason"] == "reconfigure_successful"
-    assert flow.hass.config_entries.async_update_subentry.call_args.kwargs["data"] == stored
+    assert (
+        cast(
+            "MagicMock", flow.hass
+        ).config_entries.async_update_subentry.call_args.kwargs["data"]
+        == stored
+    )
 
 
 async def test_reconfigure_clearing_activity_removes_both_targets() -> None:
     """Clearing both configured activity targets changes the group to presence-only."""
     flow = _flow(
-        SOURCE_RECONFIGURE, ConfigSubentry(data=STORED, subentry_type="group", title="f1-entry", unique_id="f1-entry")
+        SOURCE_RECONFIGURE,
+        ConfigSubentry(
+            data=MappingProxyType(STORED),
+            subentry_type="group",
+            title="f1-entry",
+            unique_id="f1-entry",
+        ),
     )
-    result = await flow.async_step_reconfigure({**FORM_INPUT, **{field: {} for field in ACTIVITY_FIELDS}})
+    result = await flow.async_step_reconfigure(
+        {**FORM_INPUT, **{field: {} for field in ACTIVITY_FIELDS}}
+    )
 
     assert result["reason"] == "reconfigure_successful"
-    assert flow.hass.config_entries.async_update_subentry.call_args.kwargs["data"] == {
+    assert cast(
+        "MagicMock", flow.hass
+    ).config_entries.async_update_subentry.call_args.kwargs["data"] == {
         "presence": STORED["presence"],
         "delay": STORED["delay"],
     }
@@ -318,14 +405,23 @@ async def test_reconfigure_exclude_only_activity_shows_field_error(field: str) -
     Code: custom_components/occupancy_fusion/config_flow.py::GroupSubentryFlow.async_step_reconfigure
     Assertion: FORM result with ``errors == {field: "invalid_target"}``; no update.
     """
-    subentry = ConfigSubentry(data=STORED, subentry_type="group", title="f1-entry", unique_id="f1-entry")
+    subentry = ConfigSubentry(
+        data=MappingProxyType(STORED),
+        subentry_type="group",
+        title="f1-entry",
+        unique_id="f1-entry",
+    )
     flow = _flow(SOURCE_RECONFIGURE, subentry)
 
-    result = await flow.async_step_reconfigure({**FORM_INPUT, field: {"exclude": {"entity_id": "light.a"}}})
+    result = await flow.async_step_reconfigure(
+        {**FORM_INPUT, field: {"exclude": {"entity_id": "light.a"}}}
+    )
 
     assert result["type"] == "form"
     assert result["errors"] == {field: "invalid_target"}
-    flow.hass.config_entries.async_update_subentry.assert_not_called()
+    cast(
+        "MagicMock", flow.hass
+    ).config_entries.async_update_subentry.assert_not_called()
 
 
 def test_reconfigure_step_is_offered_to_the_ui() -> None:
@@ -339,4 +435,6 @@ def test_reconfigure_step_is_offered_to_the_ui() -> None:
     Assertion: the step exists and the ``group`` type maps to it.
     """
     assert hasattr(GroupSubentryFlow, "async_step_reconfigure")
-    assert OccupancyFusionConfigFlow.async_get_supported_subentry_types(MagicMock()) == {"group": GroupSubentryFlow}
+    assert OccupancyFusionConfigFlow.async_get_supported_subentry_types(
+        MagicMock()
+    ) == {"group": GroupSubentryFlow}

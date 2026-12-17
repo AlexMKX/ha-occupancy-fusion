@@ -23,9 +23,10 @@ from __future__ import annotations
 import json
 from itertools import combinations
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 
+import probatio as vol
 import pytest
-import voluptuous as vol
 from homeassistant.core import Context, ServiceRegistry
 from homeassistant.exceptions import ServiceValidationError, Unauthorized
 
@@ -38,10 +39,16 @@ from custom_components.occupancy_fusion.services import (
     group_data,
 )
 
+if TYPE_CHECKING:
+    from unittest.mock import MagicMock
+
 CONF_ACTIVITY_LIGHTS = "activity_lights"
 CONF_ACTIVITY_SWITCHES = "activity_switches"
 ACTIVITY_TARGETS = {
-    CONF_ACTIVITY_LIGHTS: {"area_id": "kitchen", "exclude": {"entity_id": "light.kitchen_night"}},
+    CONF_ACTIVITY_LIGHTS: {
+        "area_id": "kitchen",
+        "exclude": {"entity_id": "light.kitchen_night"},
+    },
     CONF_ACTIVITY_SWITCHES: {"entity_id": "switch.kitchen_coffee"},
 }
 ACTIVITY_COMBINATIONS = [
@@ -59,22 +66,32 @@ PAYLOAD = {**BASE_PAYLOAD, **ACTIVITY_TARGETS}
 
 @pytest.mark.parametrize("name", ["", " ", "\t\n"])
 @pytest.mark.parametrize("schema", [SET_GROUP_SCHEMA, GROUP_NAME_SCHEMA])
-def test_blank_group_name_rejected(schema, name) -> None:
+def test_blank_group_name_rejected(schema: vol.Schema, name: str) -> None:
     """Blank storage keys must be rejected by every group service."""
-    payload = {**PAYLOAD, "group_name": name} if schema is SET_GROUP_SCHEMA else {"group_name": name}
+    payload = (
+        {**PAYLOAD, "group_name": name}
+        if schema is SET_GROUP_SCHEMA
+        else {"group_name": name}
+    )
     with pytest.raises(vol.Invalid):
         schema(payload)
 
 
 @pytest.mark.parametrize("schema", [SET_GROUP_SCHEMA, GROUP_NAME_SCHEMA])
-def test_group_name_is_trimmed(schema) -> None:
+def test_group_name_is_trimmed(schema: vol.Schema) -> None:
     """Surrounding whitespace must not create an inaccessible second storage key."""
-    payload = {**PAYLOAD, "group_name": " kitchen "} if schema is SET_GROUP_SCHEMA else {"group_name": " kitchen "}
+    payload = (
+        {**PAYLOAD, "group_name": " kitchen "}
+        if schema is SET_GROUP_SCHEMA
+        else {"group_name": " kitchen "}
+    )
     assert schema(payload)["group_name"] == "kitchen"
 
 
 @pytest.mark.parametrize("service", ["set_group", "delete_group", "dump_group"])
-async def test_storage_service_rejects_non_admin_but_accepts_admin(hass, service: str) -> None:
+async def test_storage_service_rejects_non_admin_but_accepts_admin(
+    hass: MagicMock, service: str
+) -> None:
     """Deny non-admin users before accessing group storage, even on dumps."""
     hass.services = ServiceRegistry(hass)
     hass.auth = SimpleNamespace(async_get_user=_get_test_user)
@@ -119,14 +136,18 @@ async def _get_test_user(user_id: str) -> SimpleNamespace:
         (CONF_ACTIVITY_SWITCHES, "light.invalid", "switch"),
     ],
 )
-def test_explicit_target_entities_must_match_field_domain(field, entity_ids, domain) -> None:
+def test_explicit_target_entities_must_match_field_domain(
+    field: str, entity_ids: list[str], domain: str
+) -> None:
     """Reject a mismatched explicit ID rather than silently filtering it at runtime."""
     with pytest.raises(vol.Invalid, match=rf"\b{domain}\b") as err:
         SET_GROUP_SCHEMA({**PAYLOAD, field: {"entity_id": entity_ids}})
     assert err.value.path[0] == field
 
 
-@pytest.mark.parametrize("key", ["entity_id", "device_id", "area_id", "floor_id", "label_id"])
+@pytest.mark.parametrize(
+    "key", ["entity_id", "device_id", "area_id", "floor_id", "label_id"]
+)
 def test_empty_presence_id_list_is_not_a_target(key: str) -> None:
     """An empty ID list must not satisfy the required presence target."""
     with pytest.raises(vol.Invalid, match="at least one target") as err:
@@ -135,7 +156,7 @@ def test_empty_presence_id_list_is_not_a_target(key: str) -> None:
 
 
 @pytest.mark.parametrize("delay", [0, 0.5, "00:00:01.5", {"seconds": 1.5}])
-def test_delay_requires_at_least_one_whole_second(delay) -> None:
+def test_delay_requires_at_least_one_whole_second(delay: object) -> None:
     """Zero and fractional delays must not silently truncate in storage."""
     with pytest.raises(vol.Invalid, match="whole second") as err:
         SET_GROUP_SCHEMA({**PAYLOAD, CONF_DELAY: delay})
@@ -144,7 +165,11 @@ def test_delay_requires_at_least_one_whole_second(delay) -> None:
 
 def test_one_second_and_mixed_empty_target_lists_are_valid() -> None:
     """Extra empty lists do not interfere with a valid target or one-second delay."""
-    payload = {**PAYLOAD, CONF_PRESENCE: {"entity_id": [], "area_id": "kitchen"}, CONF_DELAY: 1}
+    payload = {
+        **PAYLOAD,
+        CONF_PRESENCE: {"entity_id": [], "area_id": "kitchen"},
+        CONF_DELAY: 1,
+    }
     assert group_data(SET_GROUP_SCHEMA(payload))[CONF_DELAY] == 1
 
 
@@ -173,7 +198,9 @@ def test_exclude_only_target_rejected() -> None:
     Assertion: ``vol.Invalid`` for presence.
     """
     with pytest.raises(vol.Invalid):
-        SET_GROUP_SCHEMA({**PAYLOAD, "presence": {"exclude": {"entity_id": "binary_sensor.a"}}})
+        SET_GROUP_SCHEMA(
+            {**PAYLOAD, "presence": {"exclude": {"entity_id": "binary_sensor.a"}}}
+        )
 
 
 def test_empty_presence_target_rejected() -> None:
@@ -185,7 +212,7 @@ def test_empty_presence_target_rejected() -> None:
 
 @pytest.mark.parametrize("field", ACTIVITY_TARGETS)
 @pytest.mark.parametrize("target", [{}, {"entity_id": []}])
-def test_empty_activity_target_is_omitted(field: str, target: dict) -> None:
+def test_empty_activity_target_is_omitted(field: str, target: dict[str, Any]) -> None:
     """An empty optional activity target must not become a stored tracker."""
     stored = group_data(SET_GROUP_SCHEMA({**PAYLOAD, field: target}))
     assert field not in stored
@@ -195,7 +222,9 @@ def test_empty_activity_target_is_omitted(field: str, target: dict) -> None:
 @pytest.mark.parametrize("field", ACTIVITY_TARGETS)
 def test_activity_accepts_old_style_group_id(field: str) -> None:
     """An old-style group can supply members for either activity field."""
-    stored = group_data(SET_GROUP_SCHEMA({**PAYLOAD, field: {"entity_id": "group.room"}}))
+    stored = group_data(
+        SET_GROUP_SCHEMA({**PAYLOAD, field: {"entity_id": "group.room"}})
+    )
     assert stored[field] == {"entity_id": ["group.room"]}
 
 
@@ -215,7 +244,11 @@ def test_group_data_roundtrip() -> None:
 
     assert stored["delay"] == 600
     assert json.loads(json.dumps(stored)) == stored
-    assert all(type(key) is str for field in (CONF_PRESENCE, *ACTIVITY_TARGETS) for key in stored[field])
+    assert all(
+        type(key) is str
+        for field in (CONF_PRESENCE, *ACTIVITY_TARGETS)
+        for key in stored[field]
+    )
     assert stored[CONF_ACTIVITY_LIGHTS] == {
         "area_id": ["kitchen"],
         "exclude": {"entity_id": ["light.kitchen_night"]},
@@ -226,8 +259,12 @@ def test_group_data_roundtrip() -> None:
     assert group_data(SET_GROUP_SCHEMA(dumped["data"])) == stored
 
 
-@pytest.mark.parametrize("activity_fields", ACTIVITY_COMBINATIONS, ids=["neither", "lights", "switches", "both"])
-def test_each_activity_combination_roundtrips(activity_fields: dict) -> None:
+@pytest.mark.parametrize(
+    "activity_fields",
+    ACTIVITY_COMBINATIONS,
+    ids=["neither", "lights", "switches", "both"],
+)
+def test_each_activity_combination_roundtrips(activity_fields: dict[str, Any]) -> None:
     """Each field alone, both, and neither can be set, stored and dumped.
 
     Validates: "an empty/absent value is stored as absent (not ``{}``)" and
@@ -244,7 +281,12 @@ def test_each_activity_combination_roundtrips(activity_fields: dict) -> None:
     assert json.loads(json.dumps(stored)) == stored
 
     dumped = dump_data("k", stored)
-    assert dumped["data"].keys() == {"group_name", CONF_PRESENCE, CONF_DELAY, *activity_fields}
+    assert dumped["data"].keys() == {
+        "group_name",
+        CONF_PRESENCE,
+        CONF_DELAY,
+        *activity_fields,
+    }
     assert group_data(SET_GROUP_SCHEMA(dumped["data"])) == stored
 
 
@@ -257,7 +299,10 @@ def test_dump_data_renders_hms_delay() -> None:
     Code: custom_components/occupancy_fusion/services.py::dump_data
     Assertion: ``"00:10:00"`` for 600 s and ``"01:02:03"`` for 3723 s.
     """
-    stored = {"presence": {"entity_id": ["binary_sensor.a"]}, CONF_ACTIVITY_LIGHTS: {"entity_id": ["light.b"]}}
+    stored = {
+        "presence": {"entity_id": ["binary_sensor.a"]},
+        CONF_ACTIVITY_LIGHTS: {"entity_id": ["light.b"]},
+    }
 
     assert dump_data("k", {**stored, CONF_DELAY: 600})["data"]["delay"] == "00:10:00"
     assert dump_data("k", {**stored, CONF_DELAY: 3723})["data"]["delay"] == "01:02:03"
@@ -284,12 +329,18 @@ def test_dump_data_renders_hms_delay() -> None:
         (
             "kitchen",
             {
-                "presence": {"entity_id": ["binary_sensor.a", "binary_sensor.c"], "area_id": "kitchen"},
+                "presence": {
+                    "entity_id": ["binary_sensor.a", "binary_sensor.c"],
+                    "area_id": "kitchen",
+                },
                 CONF_ACTIVITY_LIGHTS: {"entity_id": "light.b"},
                 "delay": 90,
             },
             {
-                "presence": {"entity_id": ["binary_sensor.a", "binary_sensor.c"], "area_id": ["kitchen"]},
+                "presence": {
+                    "entity_id": ["binary_sensor.a", "binary_sensor.c"],
+                    "area_id": ["kitchen"],
+                },
                 CONF_ACTIVITY_LIGHTS: {"entity_id": ["light.b"]},
                 "delay": 90,
             },
@@ -299,7 +350,10 @@ def test_dump_data_renders_hms_delay() -> None:
             {
                 "presence": {
                     "area_id": "kitchen",
-                    "exclude": {"entity_id": ["binary_sensor.a"], "label_id": "no_occupancy_fusion"},
+                    "exclude": {
+                        "entity_id": ["binary_sensor.a"],
+                        "label_id": "no_occupancy_fusion",
+                    },
                 },
                 CONF_ACTIVITY_SWITCHES: {"device_id": "dev1", "floor_id": "f0"},
                 "delay": {"minutes": 10, "seconds": 5},
@@ -307,7 +361,10 @@ def test_dump_data_renders_hms_delay() -> None:
             {
                 "presence": {
                     "area_id": ["kitchen"],
-                    "exclude": {"entity_id": ["binary_sensor.a"], "label_id": ["no_occupancy_fusion"]},
+                    "exclude": {
+                        "entity_id": ["binary_sensor.a"],
+                        "label_id": ["no_occupancy_fusion"],
+                    },
                 },
                 CONF_ACTIVITY_SWITCHES: {"device_id": ["dev1"], "floor_id": ["f0"]},
                 "delay": 605,
@@ -315,7 +372,9 @@ def test_dump_data_renders_hms_delay() -> None:
         ),
     ],
 )
-def test_group_data_roundtrip_cases(group_name: str, payload: dict, stored: dict) -> None:
+def test_group_data_roundtrip_cases(
+    group_name: str, payload: dict[str, Any], stored: dict[str, Any]
+) -> None:
     """Every accepted target spelling stores the same plain shape and dumps losslessly.
 
     Validates: Developer Tools, automations and scripts send single ids, lists,

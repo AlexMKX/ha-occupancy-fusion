@@ -9,22 +9,18 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-import pytest
-
 from custom_components.occupancy_fusion.runtime import expand_group_targets
 
 
-def _hass_with_states(state_map: dict[str, list[str] | None]):
-    """Build a ``hass`` whose ``states.get(eid)`` returns a state with an
-    ``entity_id`` attribute list (group), an empty/no attribute (leaf),
-    or ``None`` (entity not in state machine).
+def _hass_with_states(state_map: dict[str, list[str] | None]) -> MagicMock:
+    """Build a ``hass`` with groups, leaf entities or missing states.
 
     ``state_map`` maps entity_id -> list of children (None means
     "entity not in state machine", [] means "leaf with no children").
     """
     hass = MagicMock()
 
-    def _get(eid):
+    def _get(eid: str) -> MagicMock | None:
         if eid not in state_map:
             return None
         children = state_map[eid]
@@ -39,19 +35,25 @@ def _hass_with_states(state_map: dict[str, list[str] | None]):
 
 
 class TestExpandGroupTargets:
-    def test_old_style_group_tuple_expands_to_members(self):
+    """Exercise the entity IDs HA group expansion makes available for tracking."""
+
+    def test_old_style_group_tuple_expands_to_members(self) -> None:
         """Old-style group helpers expose tuple members rather than a list."""
         hass = MagicMock()
         hass.states.get.side_effect = lambda eid: MagicMock(
-            attributes={"entity_id": ("light.a", "light.b")} if eid == "group.all" else {}
+            attributes={"entity_id": ("light.a", "light.b")}
+            if eid == "group.all"
+            else {}
         )
         assert expand_group_targets(hass, ["group.all"]) == ["light.a", "light.b"]
 
-    def test_leaf_passes_through(self):
+    def test_leaf_passes_through(self) -> None:
+        """Keep a target that is not a group."""
         hass = _hass_with_states({"light.kitchen": []})
         assert expand_group_targets(hass, ["light.kitchen"]) == ["light.kitchen"]
 
-    def test_flat_group_expands_to_members(self):
+    def test_flat_group_expands_to_members(self) -> None:
+        """Return the member targets in place of their aggregate."""
         hass = _hass_with_states(
             {
                 "light.all": ["light.a", "light.b"],
@@ -64,7 +66,7 @@ class TestExpandGroupTargets:
             "light.b",
         ]
 
-    def test_nested_groups_expand_to_leaves(self):
+    def test_nested_groups_expand_to_leaves(self) -> None:
         """A group whose member is itself a group must keep recursing."""
         hass = _hass_with_states(
             {
@@ -82,7 +84,7 @@ class TestExpandGroupTargets:
             "light.bedroom",
         ]
 
-    def test_cycle_is_broken(self):
+    def test_cycle_is_broken(self) -> None:
         """A cycle does not make either group a leaf or hide a real leaf."""
         hass = _hass_with_states(
             {
@@ -91,17 +93,17 @@ class TestExpandGroupTargets:
             }
         )
         assert expand_group_targets(hass, ["light.a"]) == []
-        hass = _hass_with_states({"light.a": ["light.b"], "light.b": ["light.a", "light.leaf"]})
+        hass = _hass_with_states(
+            {"light.a": ["light.b"], "light.b": ["light.a", "light.leaf"]}
+        )
         assert expand_group_targets(hass, ["light.a"]) == ["light.leaf"]
 
-    def test_missing_entity_treated_as_leaf(self):
-        """A target that does not (yet) exist in hass.states is kept as
-        a leaf - it might be a late-loaded entity that will appear
-        later, and we still want occupancy_fusion to track its activity."""
+    def test_missing_entity_treated_as_leaf(self) -> None:
+        """Keep missing targets so we still track activity when they load."""
         hass = _hass_with_states({"light.late": None})
         assert expand_group_targets(hass, ["light.late"]) == ["light.late"]
 
-    def test_duplicates_are_collapsed(self):
+    def test_duplicates_are_collapsed(self) -> None:
         """If two groups share a leaf, it appears once in the output."""
         hass = _hass_with_states(
             {
@@ -115,7 +117,7 @@ class TestExpandGroupTargets:
         result = expand_group_targets(hass, ["light.living", "light.shared"])
         assert result == ["light.lamp_a", "light.lamp_b", "light.lamp_c"]
 
-    def test_mixed_domain_group_is_expanded(self):
+    def test_mixed_domain_group_is_expanded(self) -> None:
         """HA's ``group:`` helper can hold mixed-domain members.
 
         ``expand_group_targets`` returns them verbatim so activity is
@@ -142,13 +144,13 @@ class TestEmptyGroupSemantics:
     hass.states is also a leaf (late-loaded).
     """
 
-    def _hass_with_entity_id_attr(self, eid: str, attr_value) -> MagicMock:
+    def _hass_with_entity_id_attr(self, eid: str, attr_value: object) -> MagicMock:
         """Return a hass mock where ``eid`` has ``entity_id`` set to ``attr_value``."""
         hass = MagicMock()
         st = MagicMock()
         st.attributes = {"entity_id": attr_value}
 
-        def _get(entity_id):
+        def _get(entity_id: str) -> MagicMock | None:
             if entity_id == eid:
                 return st
             return None
@@ -162,7 +164,7 @@ class TestEmptyGroupSemantics:
         st = MagicMock()
         st.attributes = {}
 
-        def _get(entity_id):
+        def _get(entity_id: str) -> MagicMock | None:
             if entity_id == eid:
                 return st
             return None
@@ -170,18 +172,17 @@ class TestEmptyGroupSemantics:
         hass.states.get = MagicMock(side_effect=_get)
         return hass
 
-    def test_empty_member_list_yields_no_leaves(self):
-        """A root with ``attributes.entity_id=[]`` is an empty group;
-        the root itself must NOT appear in the result."""
+    def test_empty_member_list_yields_no_leaves(self) -> None:
+        """Omit an empty group from the result rather than treating it as a leaf."""
         hass = self._hass_with_entity_id_attr("light.group_empty", [])
         result = expand_group_targets(hass, ["light.group_empty"])
         assert result == [], f"expected no leaves for empty group, got {result!r}"
 
-    def test_non_empty_member_list_expands_to_leaves(self):
+    def test_non_empty_member_list_expands_to_leaves(self) -> None:
         """A root with ``attributes.entity_id=["light.a"]`` expands to that leaf."""
         hass = MagicMock()
 
-        def _get(eid):
+        def _get(eid: str) -> MagicMock | None:
             if eid == "light.group":
                 st = MagicMock()
                 st.attributes = {"entity_id": ["light.a"]}
@@ -196,7 +197,7 @@ class TestEmptyGroupSemantics:
         result = expand_group_targets(hass, ["light.group"])
         assert result == ["light.a"]
 
-    def test_entity_without_entity_id_attr_is_a_leaf(self):
+    def test_entity_without_entity_id_attr_is_a_leaf(self) -> None:
         """An entity whose state has no ``entity_id`` attribute is a leaf."""
         hass = self._hass_no_entity_id_attr("light.real_bulb")
         result = expand_group_targets(hass, ["light.real_bulb"])

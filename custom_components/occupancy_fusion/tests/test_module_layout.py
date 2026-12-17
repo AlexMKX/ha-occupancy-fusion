@@ -26,15 +26,18 @@ COMPONENT_DIR = Path(__file__).resolve().parents[1]
 REAL_PLATFORMS = {Platform.BINARY_SENSOR, Platform.SENSOR}
 # Every HA platform name plus the ``group`` integration platform, minus the
 # platforms this component really implements.
-FORBIDDEN_NAMES = ({platform.value for platform in Platform} | {"group"}) - REAL_PLATFORMS
+FORBIDDEN_NAMES = (
+    {platform.value for platform in Platform} | {"group"}
+) - REAL_PLATFORMS
 
 
 @pytest.mark.parametrize("name", sorted(FORBIDDEN_NAMES))
 def test_no_helper_module_is_named_like_a_platform(name: str) -> None:
     """Only the real platforms may be importable as ``custom_components.occupancy_fusion.<name>``."""
-    assert (
-        find_spec(f"custom_components.occupancy_fusion.{name}") is None
-    ), f"{COMPONENT_DIR / (name + '.py')} is loaded by HA as the {name!r} platform; rename it (see test docstring)"
+    reason = f"is loaded by HA as the {name!r} platform; rename it (see test docstring)"
+    assert find_spec(f"custom_components.occupancy_fusion.{name}") is None, (
+        f"{COMPONENT_DIR / (name + '.py')} {reason}"
+    )
 
 
 def test_real_platforms_exist() -> None:

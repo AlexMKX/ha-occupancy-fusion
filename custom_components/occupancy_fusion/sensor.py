@@ -1,25 +1,36 @@
 """Timestamp view of a group's active lingering countdown."""
 
-from datetime import datetime
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity import DeviceInfo
-from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
 from .const import DOMAIN
-from .runtime import LingeringGroup
+
+if TYPE_CHECKING:
+    from datetime import datetime
+
+    from homeassistant.config_entries import ConfigEntry
+    from homeassistant.core import HomeAssistant
+    from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+
+    from .runtime import LingeringGroup
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
+    hass: HomeAssistant,  # noqa: ARG001 -- HA calls this signature
+    entry: ConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Add the timestamp view under the same subentry and device as occupancy."""
     for subentry_id, group in entry.runtime_data.items():
-        async_add_entities([LingeringUntilSensor(group, subentry_id)], config_subentry_id=subentry_id)
+        async_add_entities(
+            [LingeringUntilSensor(group, subentry_id)], config_subentry_id=subentry_id
+        )
 
 
 class LingeringUntilSensor(SensorEntity):
@@ -35,7 +46,9 @@ class LingeringUntilSensor(SensorEntity):
         self._group = group
         self.entity_id = f"sensor.{slugify(group.name)}_lingering_until"
         self._attr_unique_id = f"{subentry_id}_lingering_until"
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, subentry_id)}, name=f"Occupancy Fusion: {group.name}")
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, subentry_id)}, name=f"Occupancy Fusion: {group.name}"
+        )
 
     @property
     def native_value(self) -> datetime | None:

@@ -1,26 +1,43 @@
 """Restorable lingering occupancy and the entity-targeted ping service."""
 
-from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from homeassistant.components.binary_sensor import (
+    BinarySensorDeviceClass,
+    BinarySensorEntity,
+)
 from homeassistant.helpers import entity_platform
-from homeassistant.helpers.entity import DeviceInfo
-from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
 from .const import DOMAIN, SERVICE_PING
-from .runtime import LingeringGroup
+
+if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
+    from homeassistant.core import HomeAssistant
+    from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+
+    from .runtime import LingeringGroup
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
+    hass: HomeAssistant,  # noqa: ARG001 -- HA calls this signature
+    entry: ConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Add one occupancy entity per group and register its parameterless ping."""
     for subentry_id, group in entry.runtime_data.items():
-        async_add_entities([LingeringOccupancySensor(group, subentry_id)], config_subentry_id=subentry_id)
-    entity_platform.async_get_current_platform().async_register_entity_service(SERVICE_PING, None, "async_ping")
+        async_add_entities(
+            [LingeringOccupancySensor(group, subentry_id)],
+            config_subentry_id=subentry_id,
+        )
+    entity_platform.async_get_current_platform().async_register_entity_service(
+        SERVICE_PING, None, "async_ping"
+    )
 
 
 class LingeringOccupancySensor(BinarySensorEntity, RestoreEntity):
@@ -36,7 +53,9 @@ class LingeringOccupancySensor(BinarySensorEntity, RestoreEntity):
         self._group = group
         self.entity_id = f"binary_sensor.{slugify(group.name)}_lingering_occupancy"
         self._attr_unique_id = f"{subentry_id}_lingering_occupancy"
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, subentry_id)}, name=f"Occupancy Fusion: {group.name}")
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, subentry_id)}, name=f"Occupancy Fusion: {group.name}"
+        )
 
     @property
     def is_on(self) -> bool:

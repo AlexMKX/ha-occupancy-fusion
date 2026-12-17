@@ -29,10 +29,12 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+from typing import Any
 
 import pytest
 from aiohttp import ClientResponseError
-from conftest_e2e import (
+
+from custom_components.occupancy_fusion.tests.conftest_e2e import (
     DELAY_SECONDS,
     LIGHT,
     LIGHT_2,
@@ -57,14 +59,20 @@ def _parse(value: str) -> datetime:
 
 
 async def make_group(
-    ha: HAInstance, name: str, *, activity_lights: object = ACTIVITY_LIGHTS, delay: str | None = None
+    ha: HAInstance,
+    name: str,
+    *,
+    activity_lights: object = ACTIVITY_LIGHTS,
+    delay: str | None = None,
 ) -> str:
     """Create a group and wait for its occupancy entity; return the entity id."""
-    kwargs = {"delay": delay} if delay is not None else {}
-    await ha.set_group(name, presence=PRESENCE, activity_lights=activity_lights, **kwargs)
+    kwargs: dict[str, Any] = {"delay": delay} if delay is not None else {}
+    await ha.set_group(
+        name, presence=PRESENCE, activity_lights=activity_lights, **kwargs
+    )
     entity = occupancy_entity(name)
     await ha.wait_state(entity, "off")
-    return entity
+    return str(entity)
 
 
 async def turn_on_and_wait(ha: HAInstance, activity_entity: str, entity: str) -> float:
@@ -74,22 +82,36 @@ async def turn_on_and_wait(ha: HAInstance, activity_entity: str, entity: str) ->
     return asyncio.get_running_loop().time()
 
 
-async def assert_still_on_at(ha: HAInstance, entity: str, t_on: float, at_seconds: float) -> None:
+async def assert_still_on_at(
+    ha: HAInstance, entity: str, t_on: float, at_seconds: float
+) -> None:
     """Fail unless occupancy is on ``at_seconds`` after ``t_on`` (it is too early to be off)."""
     await asyncio.sleep(max(0.0, t_on + at_seconds - asyncio.get_running_loop().time()))
     state = await ha.state_of(entity)
-    assert state == "on", f"{entity} turned off before {at_seconds}s (deadline is {DELAY_SECONDS}s)"
+    assert state == "on", (
+        f"{entity} turned off before {at_seconds}s (deadline is {DELAY_SECONDS}s)"
+    )
 
 
-async def assert_off_within(ha: HAInstance, entity: str, t_on: float, within_seconds: float) -> None:
+async def assert_off_within(
+    ha: HAInstance, entity: str, t_on: float, within_seconds: float
+) -> None:
     """Fail unless occupancy is off by ``within_seconds`` after ``t_on``."""
     try:
-        await ha.wait_state(entity, "off", timeout=max(0.0, t_on + within_seconds - asyncio.get_running_loop().time()))
+        await ha.wait_state(
+            entity,
+            "off",
+            timeout=max(0.0, t_on + within_seconds - asyncio.get_running_loop().time()),
+        )
     except AssertionError as err:
-        pytest.fail(f"{entity} still on {within_seconds}s after activity (deadline is {DELAY_SECONDS}s): {err}")
+        pytest.fail(
+            f"{entity} still on {within_seconds}s after activity (deadline is {DELAY_SECONDS}s): {err}"
+        )
 
 
-async def assert_stays_off(ha: HAInstance, group_name: str, *, seconds: float = 3) -> None:
+async def assert_stays_off(
+    ha: HAInstance, group_name: str, *, seconds: float = 3
+) -> None:
     """Fail unless occupancy stays ``off`` with no deadline for ``seconds`` (polled every 100 ms).
 
     A negative check must run *inside* the delay window: a wrongly started
@@ -100,14 +122,18 @@ async def assert_stays_off(ha: HAInstance, group_name: str, *, seconds: float = 
     while asyncio.get_running_loop().time() < deadline:
         occupancy = await ha.state_of(entity)
         assert occupancy == "off", f"{entity} went {occupancy!r} without activity"
-        assert await ha.state_of(until) == "unknown", f"{until} started a countdown without activity"
+        assert await ha.state_of(until) == "unknown", (
+            f"{until} started a countdown without activity"
+        )
         await asyncio.sleep(0.1)
 
 
 class TestLingeringOccupancy:
     """Deadline model rows of the design spec, driven through real entities."""
 
-    async def test_manual_on_without_presence_holds_for_delay(self, ha: HAInstance) -> None:
+    async def test_manual_on_without_presence_holds_for_delay(
+        self, ha: HAInstance
+    ) -> None:
         """An activity entity turned on with no presence keeps occupancy on for the delay.
 
         Validates: the minimum on-time guarantee and that the countdown is
@@ -121,7 +147,9 @@ class TestLingeringOccupancy:
         t_on = await turn_on_and_wait(ha, LIGHT_TOGGLE, entity)
 
         until = _parse(await ha.state_of(until_entity("manual_on")))
-        assert until > datetime.now(tz=until.tzinfo), "lingering_until must be in the future while counting down"
+        assert until > datetime.now(tz=until.tzinfo), (
+            "lingering_until must be in the future while counting down"
+        )
 
         await assert_still_on_at(ha, entity, t_on, 3)
         await assert_off_within(ha, entity, t_on, 8)
@@ -143,12 +171,18 @@ class TestLingeringOccupancy:
         await ha.wait_state(entity, "on", timeout=10)
         for _ in range(5):
             await asyncio.sleep(2)
-            assert await ha.state_of(entity) == "on", "occupancy must hold while presence is on"
-        assert await ha.state_of(until_entity("presence")) == "unknown", "no countdown while presence is on"
+            assert await ha.state_of(entity) == "on", (
+                "occupancy must hold while presence is on"
+            )
+        assert await ha.state_of(until_entity("presence")) == "unknown", (
+            "no countdown while presence is on"
+        )
 
         await ha.turn_off(MOTION_TOGGLE)
         t_off = asyncio.get_running_loop().time()
-        await ha.wait_state(until_entity("presence"), lambda s: s != "unknown")  # countdown visible
+        await ha.wait_state(
+            until_entity("presence"), lambda s: s != "unknown"
+        )  # countdown visible
         await assert_still_on_at(ha, entity, t_off, 3)
         await assert_off_within(ha, entity, t_off, DELAY_SECONDS + 6)
         assert await ha.state_of(until_entity("presence")) == "unknown"
@@ -191,7 +225,9 @@ class TestLingeringOccupancy:
         await asyncio.sleep(3)
         t_ping = asyncio.get_running_loop().time()
         await ha.ping(entity)
-        assert t_ping - t_on < 4.5, "ping landed too late for the 6 s check to be meaningful"
+        assert t_ping - t_on < 4.5, (
+            "ping landed too late for the 6 s check to be meaningful"
+        )
         assert await ha.state_of(until_entity("ping")) != "unknown"
 
         # The original deadline expired at 5 s; being on at 6 s proves the extension.
@@ -216,7 +252,10 @@ class TestLingeringOccupancy:
         entity = await make_group(
             ha,
             "excluded",
-            activity_lights={"entity_id": LIGHT_GROUP, "exclude": {"entity_id": LIGHT_2}},
+            activity_lights={
+                "entity_id": LIGHT_GROUP,
+                "exclude": {"entity_id": LIGHT_2},
+            },
         )
         await ha.turn_on("input_boolean.test_light_2_state")
         await ha.wait_state(LIGHT_2, "on")
@@ -228,7 +267,9 @@ class TestLingeringOccupancy:
     async def test_switch_activity_starts_countdown(self, ha: HAInstance) -> None:
         """A switches-only activity target starts a countdown after the first-run seed has expired."""
         name = "switch_activity"
-        await ha.set_group(name, presence=PRESENCE, activity_switches={"entity_id": SWITCH})
+        await ha.set_group(
+            name, presence=PRESENCE, activity_switches={"entity_id": SWITCH}
+        )
         entity = occupancy_entity(name)
         await ha.wait_state(entity, "off")
         await ha.wait_state(until_entity(name), "unknown")
@@ -236,7 +277,8 @@ class TestLingeringOccupancy:
         start = await turn_on_and_wait(ha, SWITCH, entity)
 
         deadline = await ha.state_of(until_entity(name))
-        assert deadline is not None and _parse(deadline)
+        assert deadline is not None
+        assert _parse(deadline)
         await assert_off_within(ha, entity, start, DELAY_SECONDS + 3)
 
     async def test_second_leaf_in_on_group_extends(self, ha: HAInstance) -> None:
@@ -250,7 +292,9 @@ class TestLingeringOccupancy:
         occupancy still on at 6 s (the first deadline expired at 5 s) and off
         ~delay + slack after the second lamp.
         """
-        entity = await make_group(ha, "two_leaves", activity_lights={"entity_id": LIGHT_GROUP})
+        entity = await make_group(
+            ha, "two_leaves", activity_lights={"entity_id": LIGHT_GROUP}
+        )
         t_on = await turn_on_and_wait(ha, LIGHT_TOGGLE, entity)
 
         await asyncio.sleep(3)
@@ -277,7 +321,12 @@ class TestLingeringOccupancy:
         within 1 s.
         """
         # The long first-run seed is already on; no need to wait two minutes for idle.
-        await ha.set_group("restart", presence=PRESENCE, activity_lights=ACTIVITY_LIGHTS, delay="00:02:00")
+        await ha.set_group(
+            "restart",
+            presence=PRESENCE,
+            activity_lights=ACTIVITY_LIGHTS,
+            delay="00:02:00",
+        )
         entity = occupancy_entity("restart")
         await ha.wait_state(entity, "on")
         await turn_on_and_wait(ha, LIGHT_TOGGLE, entity)
@@ -290,14 +339,20 @@ class TestLingeringOccupancy:
         # path sees a live activity entity and must still keep the stored deadline.
         await ha.wait_state(LIGHT, "on", timeout=60)
         await ha.wait_state(entity, "on", timeout=60)
-        after = _parse((await ha.wait_state(until, lambda s: s != "unknown", timeout=60))["state"])
-        assert abs((after - before).total_seconds()) <= 1, f"deadline moved across restart: {before} -> {after}"
+        after = _parse(
+            (await ha.wait_state(until, lambda s: s != "unknown", timeout=60))["state"]
+        )
+        assert abs((after - before).total_seconds()) <= 1, (
+            f"deadline moved across restart: {before} -> {after}"
+        )
 
 
 class TestGroupStorage:
     """Group configuration via services and the UI subentry flow share one storage."""
 
-    async def test_hyphenated_name_entity_ids_and_dump_roundtrip(self, ha: HAInstance) -> None:
+    async def test_hyphenated_name_entity_ids_and_dump_roundtrip(
+        self, ha: HAInstance
+    ) -> None:
         """Group names become entity-id slugs, and ``dump_group`` output is a stable ``set_group`` payload.
 
         Validates: ``f1-entry`` -> ``binary_sensor.f1_entry_lingering_occupancy``
@@ -308,7 +363,11 @@ class TestGroupStorage:
         Assertion: both entities exist; ``dump_group`` before == ``dump_group`` after
         a ``set_group`` call with the dumped ``data``.
         """
-        await ha.set_group("f1-entry", presence=PRESENCE, activity_lights={"entity_id": [LIGHT, LIGHT_2]})
+        await ha.set_group(
+            "f1-entry",
+            presence=PRESENCE,
+            activity_lights={"entity_id": [LIGHT, LIGHT_2]},
+        )
         await ha.wait_state(occupancy_entity("f1-entry"), "off")
         await ha.wait_state(until_entity("f1-entry"), "unknown")
 
@@ -405,7 +464,9 @@ class TestGroupStorage:
         assert "errors" not in result
         assert (await ha.dump_group("reconf"))["data"]["delay"] == "00:01:00"
 
-    async def test_set_group_rejects_target_without_selection(self, ha: HAInstance) -> None:
+    async def test_set_group_rejects_target_without_selection(
+        self, ha: HAInstance
+    ) -> None:
         """A service payload HA cannot resolve as a target is refused, not stored.
 
         Validates: the ``set_group`` schema at the REST trust boundary.

@@ -22,7 +22,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from custom_components.occupancy_fusion.lingering import LingeringState, is_activity_transition
+from custom_components.occupancy_fusion.lingering import (
+    LingeringState,
+    is_activity_transition,
+)
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 DELAY = timedelta(minutes=10)
@@ -30,7 +33,7 @@ DELAY = timedelta(minutes=10)
 
 @pytest.fixture
 def state() -> LingeringState:
-    """A fresh state with a 10 minute delay and nothing running."""
+    """Provide a fresh state with a 10-minute delay and nothing running."""
     return LingeringState(delay=DELAY)
 
 
@@ -262,9 +265,10 @@ def test_restore_future_deadline_kept_past_dropped(state: LingeringState) -> Non
     assert state.deadline == NOW + timedelta(minutes=5)
     assert state.is_on(NOW) is True
 
-    state.restore(deadline=NOW - timedelta(minutes=5), presence_on=False, now=NOW)
-    assert state.deadline is None
-    assert state.is_on(NOW) is False
+    for elapsed in (NOW - timedelta(minutes=5), NOW):
+        state.restore(deadline=elapsed, presence_on=False, now=NOW)
+        assert state.deadline is None
+        assert state.is_on(NOW) is False
 
 
 def test_restore_presence_then_absent_starts_countdown(state: LingeringState) -> None:

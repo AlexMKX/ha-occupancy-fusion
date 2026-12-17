@@ -1,17 +1,27 @@
 """Occupancy Fusion lingering occupancy integration for Home Assistant."""
 
+from __future__ import annotations
+
 from datetime import timedelta
+from typing import TYPE_CHECKING
 
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.typing import ConfigType
-
-from .const import ACTIVITY_DOMAINS, CONF_DELAY, CONF_PRESENCE, PLATFORMS, SUBENTRY_GROUP
+from .const import (
+    ACTIVITY_DOMAINS,
+    CONF_DELAY,
+    CONF_PRESENCE,
+    PLATFORMS,
+    SUBENTRY_GROUP,
+)
 from .runtime import LingeringGroup
 from .services import async_register_services
 
+if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
+    from homeassistant.core import HomeAssistant
+    from homeassistant.helpers.typing import ConfigType
 
-async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:  # noqa: ARG001 -- HA calls this signature
     """Register storage services independently of the config entry lifecycle."""
     await async_register_services(hass)
     return True
@@ -24,7 +34,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass,
             name=subentry.title,
             presence=dict(subentry.data[CONF_PRESENCE]),
-            activity={field: subentry.data[field] for field in ACTIVITY_DOMAINS if field in subentry.data},
+            activity={
+                field: subentry.data[field]
+                for field in ACTIVITY_DOMAINS
+                if field in subentry.data
+            },
             delay=timedelta(seconds=subentry.data[CONF_DELAY]),
         )
         for subentry_id, subentry in entry.subentries.items()
