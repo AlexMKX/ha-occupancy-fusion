@@ -1,0 +1,58 @@
+# HA package: test entities for occupancy_fusion E2E tests
+# Autodiscovered by ha-test-kit and injected into HA config.
+#
+# Legacy ``light: - platform: template`` was removed in HA 2026.6, so the
+# template lights use the modern ``template:`` syntax.
+
+template:
+  - binary_sensor:
+      - name: "Test Motion"
+        unique_id: test_motion
+        state: "{{ states('input_boolean.test_motion_state') }}"
+        device_class: motion
+
+  - light:
+      - name: "Test Light"
+        unique_id: test_light
+        state: "{{ states('input_boolean.test_light_state') }}"
+        turn_on:
+          action: input_boolean.turn_on
+          target:
+            entity_id: input_boolean.test_light_state
+        turn_off:
+          action: input_boolean.turn_off
+          target:
+            entity_id: input_boolean.test_light_state
+      - name: "Test Light 2"
+        unique_id: test_light_2
+        state: "{{ states('input_boolean.test_light_2_state') }}"
+        turn_on:
+          action: input_boolean.turn_on
+          target:
+            entity_id: input_boolean.test_light_2_state
+        turn_off:
+          action: input_boolean.turn_off
+          target:
+            entity_id: input_boolean.test_light_2_state
+
+input_boolean:
+  test_motion_state:
+    name: Test Motion State
+    initial: false
+  # No ``initial``: HA restores this toggle (RestoreEntity) across a restart, so
+  # the template light comes back ``on`` and the restart test covers a
+  # returning-on activity entity. The per-test fixture resets it anyway.
+  test_light_state:
+    name: Test Light State
+  test_light_2_state:
+    name: Test Light 2 State
+    initial: false
+
+# Group helper so the leaf-expansion path (activity = a group entity) is covered.
+light:
+  - platform: group
+    name: test_group
+    unique_id: test_group
+    entities:
+      - light.test_light
+      - light.test_light_2

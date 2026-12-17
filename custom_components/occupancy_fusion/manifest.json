@@ -1,0 +1,14 @@
+{
+  "domain": "occupancy_fusion",
+  "name": "Occupancy Fusion",
+  "version": "0.1.0",
+  "documentation": "https://github.com/AlexMKX/ha-occupancy-fusion",
+  "issue_tracker": "https://github.com/AlexMKX/ha-occupancy-fusion",
+  "requirements": [],
+  "dependencies": [],
+  "codeowners": [
+    "@AlexMKX"
+  ],
+  "iot_class": "calculated",
+  "config_flow": true
+}

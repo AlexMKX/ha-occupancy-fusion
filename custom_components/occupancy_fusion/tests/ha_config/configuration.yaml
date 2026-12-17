@@ -1,0 +1,17 @@
+# Home Assistant configuration for E2E tests.
+#
+# Test entities live in ../ha_packages/occupancy_fusion_test.yaml; the harness copies
+# every package into packages/ and this file includes that directory.
+
+homeassistant:
+  name: E2E Test Home
+  unit_system: metric
+  time_zone: UTC
+  packages: !include_dir_named packages
+
+default_config:
+
+logger:
+  default: info
+  logs:
+    custom_components.occupancy_fusion: debug

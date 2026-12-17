@@ -1,0 +1,216 @@
+"""Unit tests for the group storage schemas and the dump/set round trip.
+
+Scope: ``TARGET_SCHEMA``, ``SET_GROUP_SCHEMA``, :func:`group_data` and
+:func:`dump_data` in ``custom_components/occupancy_fusion/services.py``. The
+services themselves are thin wrappers over the config subentry API. Missing
+config entries are checked here; successful CRUD remains covered by e2e.
+
+Not covered here: successful subentry CRUD.
+
+Conventions: targets use HA's target syntax; ``delay`` is a duration the
+way Developer Tools sends it (``HH:MM:SS`` string) or the way the duration
+selector emits it (dict / int seconds).
+
+Run:
+    HA_VERSION=2026.12.2 PYTHON_VERSION=3.14 \
+    AUTOQA_TEST_PATHS=custom_components/occupancy_fusion/tests/test_services_schema.py \
+    ./ha-test-kit/run_unit.sh
+"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+import voluptuous as vol
+from homeassistant.exceptions import ServiceValidationError
+
+from custom_components.occupancy_fusion.services import (
+    GROUP_NAME_SCHEMA,
+    SET_GROUP_SCHEMA,
+    TARGET_SCHEMA,
+    async_register_services,
+    dump_data,
+    group_data,
+)
+
+PAYLOAD = {
+    "group_name": "k",
+    "presence": {"area_id": "kitchen"},
+    "activity": {"area_id": "kitchen", "exclude": {"label_id": "no_occupancy_fusion"}},
+    "delay": "00:10:00",
+}
+
+
+@pytest.mark.parametrize("name", ["", " ", "\t\n"])
+@pytest.mark.parametrize("schema", [SET_GROUP_SCHEMA, GROUP_NAME_SCHEMA])
+def test_blank_group_name_rejected(schema, name) -> None:
+    """Blank storage keys must be rejected by every group service."""
+    payload = {**PAYLOAD, "group_name": name} if schema is SET_GROUP_SCHEMA else {"group_name": name}
+    with pytest.raises(vol.Invalid):
+        schema(payload)
+
+
+@pytest.mark.parametrize("schema", [SET_GROUP_SCHEMA, GROUP_NAME_SCHEMA])
+def test_group_name_is_trimmed(schema) -> None:
+    """Surrounding whitespace must not create an inaccessible second storage key."""
+    payload = {**PAYLOAD, "group_name": " kitchen "} if schema is SET_GROUP_SCHEMA else {"group_name": " kitchen "}
+    assert schema(payload)["group_name"] == "kitchen"
+
+
+@pytest.mark.parametrize("service", ["set_group", "delete_group", "dump_group"])
+async def test_service_without_config_entry_raises_translated_validation_error(hass, service):
+    """Services remain registered after entry deletion and must fail helpfully."""
+    hass.config_entries.async_entries.return_value = []
+    await async_register_services(hass)
+    registration = next(call for call in hass.services.async_register.call_args_list if call.args[1] == service)
+    handler = registration.args[2]
+    with pytest.raises(ServiceValidationError) as err:
+        await handler(SimpleNamespace(data=SET_GROUP_SCHEMA(PAYLOAD)))
+
+    assert err.value.translation_domain == "occupancy_fusion"
+    assert err.value.translation_key == "entry_not_found"
+
+
+def test_set_group_accepts_area_with_exclude() -> None:
+    """Area targets with an exclude block pass the target validator.
+
+    Validates: ``cv.TARGET_FIELDS`` + ``cv.exclude_requires_target`` accept
+    every HA target key, not only ``entity_id``, so a user can scope a group
+    to an area minus a label.
+    Code: custom_components/occupancy_fusion/services.py::TARGET_SCHEMA
+    Assertion: the payload validates and the exclude block survives.
+    """
+    validated = SET_GROUP_SCHEMA(PAYLOAD)
+
+    assert validated["activity"] == {"area_id": ["kitchen"], "exclude": {"label_id": ["no_occupancy_fusion"]}}
+
+
+def test_exclude_only_target_rejected() -> None:
+    """A target that only excludes is rejected.
+
+    Validates: ``{"exclude": ...}`` without anything to exclude from would
+    resolve to no entities at all, so it must not be stored.
+    Code: custom_components/occupancy_fusion/services.py::TARGET_SCHEMA
+    Assertion: ``vol.Invalid`` for presence and for activity.
+    """
+    for field in ("presence", "activity"):
+        with pytest.raises(vol.Invalid):
+            SET_GROUP_SCHEMA({**PAYLOAD, field: {"exclude": {"entity_id": "light.a"}}})
+
+
+def test_empty_target_rejected() -> None:
+    """An empty target is rejected.
+
+    Validates: ``cv.TARGET_FIELDS`` alone accepts ``{}`` (partial targets
+    while typing); a stored group must not, an empty presence would make
+    the sensor permanently un-occupied and an empty activity group idle.
+    Code: custom_components/occupancy_fusion/services.py::TARGET_SCHEMA
+    Assertion: ``vol.Invalid`` for ``{}``.
+    """
+    with pytest.raises(vol.Invalid):
+        TARGET_SCHEMA({})
+
+    with pytest.raises(vol.Invalid):
+        SET_GROUP_SCHEMA({**PAYLOAD, "presence": {}})
+
+
+def test_group_data_roundtrip() -> None:
+    """Stored data is JSON-plain, delay is whole seconds, and a dump re-validates.
+
+    Validates: ``group_data`` produces exactly the subentry ``data`` shape
+    (``{"presence", "activity", "delay"}`` with ``delay`` as int seconds and
+    targets as plain ``str`` keys and ``list`` values), and ``dump_data``
+    renders it back into a ``set_group`` payload that yields the same data.
+    Code: custom_components/occupancy_fusion/services.py::group_data / dump_data
+    Assertion: ``delay == 600``; the dump re-validated through
+    ``SET_GROUP_SCHEMA`` gives identical ``group_data``; ``json.dumps`` works.
+    """
+    stored = group_data(SET_GROUP_SCHEMA(PAYLOAD))
+
+    assert stored["delay"] == 600
+    assert json.loads(json.dumps(stored)) == stored
+    assert all(type(key) is str for target in ("presence", "activity") for key in stored[target])
+
+    dumped = dump_data("k", stored)
+    assert dumped["action"] == "occupancy_fusion.set_group"
+    assert group_data(SET_GROUP_SCHEMA(dumped["data"])) == stored
+
+
+def test_dump_data_renders_hms_delay() -> None:
+    """The dump renders the delay as ``HH:MM:SS``.
+
+    Validates: Developer Tools shows the response as-is; ``str(timedelta)``
+    would print ``0:10:00`` and ``10:00`` would mean ten hours when pasted
+    back, so the zero-padded 3-part form is the only safe rendering.
+    Code: custom_components/occupancy_fusion/services.py::dump_data
+    Assertion: ``"00:10:00"`` for 600 s and ``"01:02:03"`` for 3723 s.
+    """
+    target = {"entity_id": ["binary_sensor.a"]}
+
+    assert dump_data("k", {"presence": target, "activity": target, "delay": 600})["data"]["delay"] == "00:10:00"
+    assert dump_data("k", {"presence": target, "activity": target, "delay": 3723})["data"]["delay"] == "01:02:03"
+
+
+@pytest.mark.parametrize(
+    ("group_name", "payload", "stored"),
+    [
+        (
+            "f1-entry",
+            {"presence": {"entity_id": "binary_sensor.a"}, "activity": {"entity_id": "light.b"}, "delay": "00:10:00"},
+            {"presence": {"entity_id": ["binary_sensor.a"]}, "activity": {"entity_id": ["light.b"]}, "delay": 600},
+        ),
+        (
+            "kitchen",
+            {
+                "presence": {"entity_id": ["binary_sensor.a", "binary_sensor.c"], "area_id": "kitchen"},
+                "activity": {"entity_id": ["light.b"]},
+                "delay": 90,
+            },
+            {
+                "presence": {"entity_id": ["binary_sensor.a", "binary_sensor.c"], "area_id": ["kitchen"]},
+                "activity": {"entity_id": ["light.b"]},
+                "delay": 90,
+            },
+        ),
+        (
+            "kitchen",
+            {
+                "presence": {
+                    "area_id": "kitchen",
+                    "exclude": {"entity_id": ["binary_sensor.a"], "label_id": "no_occupancy_fusion"},
+                },
+                "activity": {"device_id": "dev1", "floor_id": "f0"},
+                "delay": {"minutes": 10, "seconds": 5},
+            },
+            {
+                "presence": {
+                    "area_id": ["kitchen"],
+                    "exclude": {"entity_id": ["binary_sensor.a"], "label_id": ["no_occupancy_fusion"]},
+                },
+                "activity": {"device_id": ["dev1"], "floor_id": ["f0"]},
+                "delay": 605,
+            },
+        ),
+    ],
+)
+def test_group_data_roundtrip_cases(group_name: str, payload: dict, stored: dict) -> None:
+    """Every accepted target spelling stores the same plain shape and dumps losslessly.
+
+    Validates: Developer Tools, automations and scripts send single ids, lists,
+    nested excludes and duration dicts; each must normalise to lists of str
+    with ``delay`` as whole seconds, survive JSON, and ``dump_group`` must
+    render a payload that re-validates to the identical stored data. Group
+    names are free text (a hyphenated name is the production shape).
+    Code: custom_components/occupancy_fusion/services.py::SET_GROUP_SCHEMA / group_data / dump_data
+    Assertion: ``group_data`` equals ``stored``; dump -> ``set_group`` -> ``group_data`` is lossless.
+    """
+    actual = group_data(SET_GROUP_SCHEMA({"group_name": group_name, **payload}))
+
+    assert actual == stored
+    assert json.loads(json.dumps(actual)) == actual
+
+    dumped = dump_data(group_name, actual)
+    assert dumped["data"]["group_name"] == group_name
+    assert group_data(SET_GROUP_SCHEMA(dumped["data"])) == actual

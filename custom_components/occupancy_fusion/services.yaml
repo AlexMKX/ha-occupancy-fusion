@@ -1,0 +1,68 @@
+set_group:
+  name: Set Group
+  description: Create or update a lingering-occupancy group.
+  fields:
+    group_name:
+      name: Group Name
+      description: Name of the group; also names its entities. An existing group with this name is updated.
+      required: true
+      example: kitchen
+      selector:
+        text:
+    presence:
+      name: Presence
+      description: Binary sensors whose on state means the room is occupied.
+      required: true
+      selector:
+        target:
+          entity:
+            domain: binary_sensor
+    activity:
+      name: Activity
+      description: Entities whose off-to-on transition restarts the lingering timer.
+      required: true
+      selector:
+        target:
+    delay:
+      name: Delay
+      description: How long occupancy lingers after the last activity.
+      required: true
+      example: "00:10:00"
+      selector:
+        duration:
+
+delete_group:
+  name: Delete Group
+  description: Delete a lingering-occupancy group and its entities.
+  fields:
+    group_name:
+      name: Group Name
+      description: Name of the group to delete.
+      required: true
+      example: kitchen
+      selector:
+        text:
+
+dump_group:
+  name: Dump Group
+  description: >
+    Return an `action` + `data` block that recreates the named group via
+    occupancy_fusion.set_group. Can be pasted directly into Developer Tools ->
+    Actions or into an automation step. Read-only; the caller must request
+    response data.
+  fields:
+    group_name:
+      name: Group Name
+      description: Name of the group to dump.
+      required: true
+      example: kitchen
+      selector:
+        text:
+
+ping:
+  name: Ping
+  description: Extend an active lingering countdown while presence is off. Does nothing while occupied or idle.
+  target:
+    entity:
+      integration: occupancy_fusion
+      domain: binary_sensor

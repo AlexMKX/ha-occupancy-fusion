@@ -1,0 +1,123 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Occupancy Fusion",
+        "description": "Add lingering-occupancy groups after setup from the integration page or with the occupancy_fusion.set_group action. Press Submit to finish setup."
+      }
+    },
+    "abort": {
+      "already_configured": "Occupancy Fusion is already configured"
+    }
+  },
+  "config_subentries": {
+    "group": {
+      "entry_type": "group",
+      "initiate_flow": {
+        "user": "Add group",
+        "reconfigure": "Reconfigure group"
+      },
+      "step": {
+        "user": {
+          "title": "Add group",
+          "data": {
+            "name": "Name",
+            "presence": "Presence",
+            "activity": "Activity",
+            "delay": "Delay"
+          },
+          "data_description": {
+            "name": "Name of the group; also names its entities.",
+            "presence": "Binary sensors whose on state means the room is occupied.",
+            "activity": "Entities whose off-to-on transition restarts the lingering timer.",
+            "delay": "How long occupancy lingers after the last activity."
+          }
+        },
+        "reconfigure": {
+          "title": "Reconfigure group",
+          "data": {
+            "presence": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data::presence%]",
+            "activity": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data::activity%]",
+            "delay": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data::delay%]"
+          },
+          "data_description": {
+            "presence": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data_description::presence%]",
+            "activity": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data_description::activity%]",
+            "delay": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data_description::delay%]"
+          }
+        }
+      },
+      "error": {
+        "invalid_target": "Select at least one entity, area, device, floor or label. An exclude block alone is not a target.",
+        "invalid_delay": "Enter a duration of zero or more."
+      },
+      "abort": {
+        "already_configured": "A group with this name already exists"
+      }
+    }
+  },
+  "exceptions": {
+    "entry_not_found": {
+      "message": "Occupancy Fusion is not configured. Add the integration before managing groups."
+    },
+    "group_not_found": {
+      "message": "Group \"{group_name}\" does not exist."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "lingering_occupancy": { "name": "Lingering occupancy" }
+    },
+    "sensor": {
+      "lingering_until": { "name": "Lingering until" }
+    }
+  },
+  "services": {
+    "set_group": {
+      "name": "Set Group",
+      "description": "Create or update a lingering-occupancy group.",
+      "fields": {
+        "group_name": {
+          "name": "Group Name",
+          "description": "Name of the group; also names its entities. An existing group with this name is updated."
+        },
+        "presence": {
+          "name": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data::presence%]",
+          "description": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data_description::presence%]"
+        },
+        "activity": {
+          "name": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data::activity%]",
+          "description": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data_description::activity%]"
+        },
+        "delay": {
+          "name": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data::delay%]",
+          "description": "[%key:component::occupancy_fusion::config_subentries::group::step::user::data_description::delay%]"
+        }
+      }
+    },
+    "delete_group": {
+      "name": "Delete Group",
+      "description": "Delete a lingering-occupancy group and its entities.",
+      "fields": {
+        "group_name": {
+          "name": "Group Name",
+          "description": "Name of the group to delete."
+        }
+      }
+    },
+    "dump_group": {
+      "name": "Dump Group",
+      "description": "Return an `action` + `data` block that recreates the named group via occupancy_fusion.set_group.",
+      "fields": {
+        "group_name": {
+          "name": "Group Name",
+          "description": "Name of the group to dump."
+        }
+      }
+    },
+    "ping": {
+      "name": "Ping",
+      "description": "Extend an active lingering countdown while presence is off. Does nothing while occupied or idle."
+    }
+  }
+}
