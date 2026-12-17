@@ -10,13 +10,15 @@ Services remain registered independently of the config entry lifecycle.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigSubentry
-from homeassistant.core import ServiceCall, SupportsResponse
+from homeassistant.core import ServiceCall, SupportsResponse, split_entity_id
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.service import async_register_admin_service
 
 from .const import (
     ACTIVITY_DOMAINS,
@@ -36,21 +38,41 @@ if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
 
-# cv.TARGET_FIELDS alone accepts a partial target such as ``{}`` (meant for
-# forms while the user is still typing) and one that only has ``exclude``;
-# a stored group needs at least one thing to resolve.
-TARGET_SCHEMA = vol.All(
-    vol.Schema(cv.TARGET_FIELDS), cv.exclude_requires_target, cv.has_at_least_one_key(*cv.TARGET_ID_KEYS)
-)
+
+def _target_schema(domain: str) -> vol.All:
+    def validate_target(target: dict[str, Any]) -> dict[str, Any]:
+        if not any(target.get(key) for key in cv.TARGET_ID_KEYS):
+            msg = "Specify at least one target"
+            raise vol.Invalid(msg)
+        if any(split_entity_id(eid)[0] != domain for eid in target.get("entity_id", ())):
+            msg = f"Explicit entity_id targets must be in the {domain} domain"
+            raise vol.Invalid(msg)
+        return target
+
+    return vol.All(vol.Schema(cv.TARGET_FIELDS), validate_target)
+
+
+def _whole_second_delay(delay: timedelta) -> timedelta:
+    if delay < timedelta(seconds=1) or delay.microseconds:
+        msg = "Delay must be at least one whole second, with no fractional seconds"
+        raise vol.Invalid(msg)
+    return delay
+
+
+FIELD_VALIDATORS = {
+    CONF_PRESENCE: _target_schema("binary_sensor"),
+    **{field: _target_schema(domain) for field, domain in ACTIVITY_DOMAINS.items()},
+    CONF_DELAY: vol.All(cv.time_period, _whole_second_delay),
+}
 
 GROUP_NAME_VALIDATOR = vol.All(cv.string, vol.Strip, vol.Length(min=1))
 
 SET_GROUP_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_GROUP_NAME): GROUP_NAME_VALIDATOR,
-        vol.Required(CONF_PRESENCE): TARGET_SCHEMA,
-        **{vol.Optional(field): TARGET_SCHEMA for field in ACTIVITY_DOMAINS},
-        vol.Required(CONF_DELAY): cv.positive_time_period,
+        vol.Required(CONF_PRESENCE): FIELD_VALIDATORS[CONF_PRESENCE],
+        **{vol.Optional(field): FIELD_VALIDATORS[field] for field in ACTIVITY_DOMAINS},
+        vol.Required(CONF_DELAY): FIELD_VALIDATORS[CONF_DELAY],
     }
 )
 
@@ -61,7 +83,7 @@ def group_data(call_data: dict[str, Any]) -> dict[str, Any]:
     """Return the ``group`` subentry ``data`` for a validated ``set_group`` payload.
 
     ``delay`` arrives as a :class:`datetime.timedelta` from
-    ``cv.positive_time_period`` and is stored as whole seconds; targets are
+    the shared delay validator and is stored as whole seconds; targets are
     already normalized and unset activity fields are omitted.
     """
     return {
@@ -111,7 +133,7 @@ def _get_subentry(entry: ConfigEntry, group_name: str) -> ConfigSubentry:
 
 
 async def async_register_services(hass: HomeAssistant) -> None:
-    """Register the group storage services against the single config entry."""
+    """Register admin-only group storage services against the single config entry."""
 
     def entry() -> ConfigEntry:
         entries = hass.config_entries.async_entries(DOMAIN)
@@ -144,9 +166,10 @@ async def async_register_services(hass: HomeAssistant) -> None:
         group_name = call.data[CONF_GROUP_NAME]
         return dump_data(group_name, _get_subentry(entry(), group_name).data)
 
-    hass.services.async_register(DOMAIN, SERVICE_SET_GROUP, handle_set_group, schema=SET_GROUP_SCHEMA)
-    hass.services.async_register(DOMAIN, SERVICE_DELETE_GROUP, handle_delete_group, schema=GROUP_NAME_SCHEMA)
-    hass.services.async_register(
+    async_register_admin_service(hass, DOMAIN, SERVICE_SET_GROUP, handle_set_group, schema=SET_GROUP_SCHEMA)
+    async_register_admin_service(hass, DOMAIN, SERVICE_DELETE_GROUP, handle_delete_group, schema=GROUP_NAME_SCHEMA)
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_DUMP_GROUP,
         handle_dump_group,

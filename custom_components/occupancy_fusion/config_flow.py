@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Any
 import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, ConfigSubentryFlow, SubentryFlowResult
 from homeassistant.core import callback
-from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.selector import (
     DurationSelector,
     DurationSelectorConfig,
@@ -16,7 +15,7 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import ACTIVITY_DOMAINS, CONF_DELAY, CONF_PRESENCE, DOMAIN, SUBENTRY_GROUP
-from .services import GROUP_NAME_VALIDATOR, TARGET_SCHEMA, group_data
+from .services import FIELD_VALIDATORS, GROUP_NAME_VALIDATOR, group_data
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -53,24 +52,13 @@ def _duration_dict(seconds: int) -> dict[str, int]:
     }
 
 
-# Semantic check behind the selectors: the target selector accepts ``{}``
-# while the user is typing, the duration selector only a dict. Validated
-# per field so the error carries the field's name.
-FIELD_VALIDATORS = {
-    CONF_PRESENCE: TARGET_SCHEMA,
-    **dict.fromkeys(ACTIVITY_DOMAINS, TARGET_SCHEMA),
-    CONF_DELAY: cv.positive_time_period,
-}
-
-
 def _validate(user_input: Mapping[str, Any]) -> dict[str, Any]:
     """Return the subentry ``data`` for submitted form values.
 
     The target selectors emit what the frontend sends (single values, not
     lists) and the duration selector a dict; the service validators
     normalise both, so the UI and ``set_group`` store identical shapes.
-    Raises ``vol.Invalid`` (path = the offending field) for a target that
-    selects nothing.
+    Raises ``vol.Invalid`` with the offending field for an invalid target or delay.
     """
     validated = {}
     for field, check in FIELD_VALIDATORS.items():

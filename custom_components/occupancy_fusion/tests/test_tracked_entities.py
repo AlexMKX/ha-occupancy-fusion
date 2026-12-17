@@ -186,13 +186,13 @@ def test_lights_tracker_keeps_only_lights_of_the_area(hass):
 
 
 def test_switches_tracker_keeps_only_switches_of_the_area(hass):
-    """An area-resolved switches target tracks switches only.
+    """An area-resolved switches target tracks switch leaves and all groups.
 
     Validates: same guarantee for the switches field; the light group that
     lists the switch is expanded and its switch leaf is tracked, so turning
     the switch on counts even when reached through a group.
     Code: custom_components/occupancy_fusion/runtime.py::tracked_entities
-    Assertion: only ``switch.kitchen_coffee``.
+    Assertion: track ``switch.kitchen_coffee`` and its cross-domain group.
     """
     _area_hass(hass)
 
@@ -201,7 +201,7 @@ def test_switches_tracker_keeps_only_switches_of_the_area(hass):
         set(AREA_ENTITIES) - {"switch.kitchen_coffee"},
         field=CONF_ACTIVITY_SWITCHES,
         selection={},
-    ) == {"switch.kitchen_coffee"}
+    ) == {"light.kitchen_coffee_machine", "switch.kitchen_coffee"}
 
 
 async def test_empty_targets_get_first_run_seed(hass, monkeypatch):

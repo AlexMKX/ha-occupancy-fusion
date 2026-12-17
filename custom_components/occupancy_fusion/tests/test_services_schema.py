@@ -1,6 +1,6 @@
 """Unit tests for the group storage schemas and the dump/set round trip.
 
-Scope: ``TARGET_SCHEMA``, ``SET_GROUP_SCHEMA``, :func:`group_data` and
+Scope: ``SET_GROUP_SCHEMA``, :func:`group_data` and
 :func:`dump_data` in ``custom_components/occupancy_fusion/services.py``. The
 services themselves are thin wrappers over the config subentry API. Missing
 config entries are checked here; successful CRUD remains covered by e2e.
@@ -23,10 +23,12 @@ from __future__ import annotations
 import json
 from itertools import combinations
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 import voluptuous as vol
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import ServiceValidationError, Unauthorized
 
 from custom_components.occupancy_fusion.const import CONF_DELAY, CONF_PRESENCE
 from custom_components.occupancy_fusion.services import (
@@ -73,17 +75,78 @@ def test_group_name_is_trimmed(schema) -> None:
 
 
 @pytest.mark.parametrize("service", ["set_group", "delete_group", "dump_group"])
-async def test_service_without_config_entry_raises_translated_validation_error(hass, service):
-    """Services remain registered after entry deletion and must fail helpfully."""
-    hass.config_entries.async_entries.return_value = []
-    await async_register_services(hass)
-    registration = next(call for call in hass.services.async_register.call_args_list if call.args[1] == service)
-    handler = registration.args[2]
-    with pytest.raises(ServiceValidationError) as err:
-        await handler(SimpleNamespace(data=SET_GROUP_SCHEMA(PAYLOAD)))
+async def test_storage_service_rejects_non_admin_but_accepts_admin(tmp_path, service: str) -> None:
+    """Deny non-admin users before accessing group storage, even on dumps."""
+    app = HomeAssistant(str(tmp_path))
+    app.auth = SimpleNamespace(async_get_user=_get_test_user)
+    app.config_entries = MagicMock()
+    app.config_entries.async_entries.return_value = []
+    await async_register_services(app)
+    payload = PAYLOAD if service == "set_group" else {"group_name": "k"}
 
+    with pytest.raises(Unauthorized):
+        await app.services.async_call(
+            "occupancy_fusion",
+            service,
+            payload,
+            blocking=True,
+            return_response=service == "dump_group",
+            context=Context(user_id="user"),
+        )
+    app.config_entries.async_entries.assert_not_called()
+
+    with pytest.raises(ServiceValidationError) as err:
+        await app.services.async_call(
+            "occupancy_fusion",
+            service,
+            payload,
+            blocking=True,
+            return_response=service == "dump_group",
+            context=Context(user_id="admin"),
+        )
     assert err.value.translation_domain == "occupancy_fusion"
     assert err.value.translation_key == "entry_not_found"
+
+
+async def _get_test_user(user_id: str) -> SimpleNamespace:
+    return SimpleNamespace(is_admin=user_id == "admin")
+
+
+@pytest.mark.parametrize(
+    ("field", "entity_ids", "domain"),
+    [
+        (CONF_PRESENCE, ["binary_sensor.valid", "light.invalid"], "binary_sensor"),
+        (CONF_ACTIVITY_LIGHTS, "switch.invalid", "light"),
+        (CONF_ACTIVITY_SWITCHES, "light.invalid", "switch"),
+    ],
+)
+def test_explicit_target_entities_must_match_field_domain(field, entity_ids, domain) -> None:
+    """Reject a mismatched explicit ID rather than silently filtering it at runtime."""
+    with pytest.raises(vol.Invalid, match=rf"\b{domain}\b") as err:
+        SET_GROUP_SCHEMA({**PAYLOAD, field: {"entity_id": entity_ids}})
+    assert err.value.path[0] == field
+
+
+@pytest.mark.parametrize("key", ["entity_id", "device_id", "area_id", "floor_id", "label_id"])
+def test_empty_presence_id_list_is_not_a_target(key: str) -> None:
+    """An empty ID list must not satisfy the required presence target."""
+    with pytest.raises(vol.Invalid, match="at least one target") as err:
+        SET_GROUP_SCHEMA({**PAYLOAD, CONF_PRESENCE: {key: []}})
+    assert err.value.path[0] == CONF_PRESENCE
+
+
+@pytest.mark.parametrize("delay", [0, 0.5, "00:00:01.5", {"seconds": 1.5}])
+def test_delay_requires_at_least_one_whole_second(delay) -> None:
+    """Zero and fractional delays must not silently truncate in storage."""
+    with pytest.raises(vol.Invalid, match="whole second") as err:
+        SET_GROUP_SCHEMA({**PAYLOAD, CONF_DELAY: delay})
+    assert err.value.path[0] == CONF_DELAY
+
+
+def test_one_second_and_mixed_empty_target_lists_are_valid() -> None:
+    """Extra empty lists do not interfere with a valid target or one-second delay."""
+    payload = {**PAYLOAD, CONF_PRESENCE: {"entity_id": [], "area_id": "kitchen"}, CONF_DELAY: 1}
+    assert group_data(SET_GROUP_SCHEMA(payload))[CONF_DELAY] == 1
 
 
 @pytest.mark.parametrize("field", list(ACTIVITY_TARGETS))
@@ -93,7 +156,7 @@ def test_exclude_only_activity_rejected(field: str) -> None:
     Validates: ``{"exclude": ...}`` without anything to exclude from would
     resolve to no entities at all, so it must not be stored under either
     activity field, exactly as for presence.
-    Code: custom_components/occupancy_fusion/services.py::TARGET_SCHEMA
+    Code: custom_components/occupancy_fusion/services.py::SET_GROUP_SCHEMA
     Assertion: ``vol.Invalid`` naming the offending field.
     """
     with pytest.raises(vol.Invalid) as err:
@@ -107,7 +170,7 @@ def test_exclude_only_target_rejected() -> None:
 
     Validates: ``{"exclude": ...}`` without anything to exclude from would
     resolve to no entities at all, so it must not be stored.
-    Code: custom_components/occupancy_fusion/services.py::TARGET_SCHEMA
+    Code: custom_components/occupancy_fusion/services.py::SET_GROUP_SCHEMA
     Assertion: ``vol.Invalid`` for presence.
     """
     with pytest.raises(vol.Invalid):
@@ -121,7 +184,7 @@ def test_empty_target_rejected(field: str) -> None:
     Validates: ``cv.TARGET_FIELDS`` alone accepts ``{}`` (partial targets
     while typing); a stored group must not, an empty presence would make
     the sensor permanently un-occupied.
-    Code: custom_components/occupancy_fusion/services.py::TARGET_SCHEMA
+    Code: custom_components/occupancy_fusion/services.py::SET_GROUP_SCHEMA
     Assertion: ``vol.Invalid`` for ``{}``.
     """
     with pytest.raises(vol.Invalid) as err:

@@ -339,12 +339,19 @@ async def ha(ha_with_integration: HAInstance) -> AsyncIterator[HAInstance]:
     for toggle in (MOTION_TOGGLE, LIGHT_TOGGLE, LIGHT_2_TOGGLE, SWITCH_TOGGLE):
         await ha_with_integration.turn_off(toggle)
     for sub in await ha_with_integration.subentries():
-        await ha_with_integration.delete_group(sub["title"])
+        name = sub["title"]
+        await ha_with_integration.delete_group(name)
+        # Wait for the old entities to disappear and for the entry to finish reloading.
+        async with asyncio.timeout(30):
+            await ha_with_integration.wait_gone(occupancy_entity(name))
+            await ha_with_integration.wait_gone(until_entity(name))
+            while not any(
+                e["state"] == "loaded" for e in await ha_with_integration.get_config_entries("occupancy_fusion")
+            ):
+                await asyncio.sleep(0.1)
     # Wait for the templates to update, not just the toggles.
     await ha_with_integration.wait_state(MOTION, "off")
     await ha_with_integration.wait_state(LIGHT, "off")
     await ha_with_integration.wait_state(LIGHT_2, "off")
     await ha_with_integration.wait_state(SWITCH, "off")
-    # Let the last reload settle so a group created by the test is not torn down.
-    await asyncio.sleep(1)
     yield ha_with_integration

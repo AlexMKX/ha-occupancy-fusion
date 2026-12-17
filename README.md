@@ -3,11 +3,11 @@
 **Occupancy Fusion** is a lingering-occupancy sensor: per group it exposes
 `binary_sensor.<group>_lingering_occupancy`, which stays on while the
 room is occupied and for a configurable delay after the last activity,
-then turns off. The countdown survives a restart and a tracked lamp switched
-on manually is guaranteed its full delay. The integration switches nothing
+then turns off. A tracked lamp switched on manually gets its full delay,
+including across clean restarts. The integration switches nothing
 itself; react to the sensor in an automation. See
 [custom_components/occupancy_fusion/README.md](custom_components/occupancy_fusion/README.md)
-for details.
+for details and the [unclean shutdown caveat](custom_components/occupancy_fusion/README.md#restart).
 
 Requires Home Assistant 2026.12.0 or newer.
 

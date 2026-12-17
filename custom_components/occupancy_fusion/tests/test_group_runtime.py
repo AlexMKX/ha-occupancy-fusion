@@ -17,6 +17,8 @@ DELAY = timedelta(seconds=60)
 OWN_ID = "binary_sensor.kitchen_lingering_occupancy"
 MOTION = "binary_sensor.motion"
 LAMP = "light.lamp"
+PRESENCE_GROUP = "binary_sensor.house_presence"
+NESTED_PRESENCE_GROUP = "binary_sensor.room_presence"
 AREA_MOTION = "binary_sensor.area_motion"
 AREA_DOOR = "binary_sensor.area_door"
 # What HA resolves an ``area_id: kitchen`` target to: every entity in the area.
@@ -58,7 +60,13 @@ async def runtime(hass, monkeypatch):
         selected = AREA if selection.get("area_id") else set(selection["entity_id"])
         entities = entity_filter(selected)
         snapshot = {eid: states.get(eid) for eid in entities}
-        sub = SimpleNamespace(entities=entities, unsubscribe=MagicMock(), fire=action)
+        sub = SimpleNamespace(
+            entities=entities,
+            unsubscribe=MagicMock(),
+            fire=action,
+            refilter=lambda: entity_filter(selected),
+            previous_active=[sub for sub in subscriptions if not sub.unsubscribe.called],
+        )
         subscriptions.append(sub)
         if on_entities_update:
             on_entities_update(entities, set(), snapshot)
@@ -188,6 +196,46 @@ async def test_open_area_door_does_not_hold_presence(runtime, monkeypatch):
     assert group.state.until(runtime.clock[0]) == runtime.clock[0] + DELAY
 
 
+@pytest.mark.parametrize("nested", [False, True])
+async def test_presence_group_with_feedback_does_not_hold_occupancy(runtime, empty_entity_registry, caplog, nested):
+    """Drop a group with a direct or transitive fusion member and warn once per tracker."""
+    empty_entity_registry.async_get.side_effect = {OWN_ID: SimpleNamespace(platform="occupancy_fusion")}.get
+    runtime.states[PRESENCE_GROUP] = state("on", entity_id=[NESTED_PRESENCE_GROUP if nested else OWN_ID])
+    runtime.states[NESTED_PRESENCE_GROUP] = state("on", entity_id=[OWN_ID])
+    group = runtime.make_group({}, presence={"entity_id": [PRESENCE_GROUP, MOTION]})
+    await group.async_start(OWN_ID, None)
+
+    assert group.state.presence_on is False
+    runtime.subscriptions[-1].refilter()  # HA may rerun its filter on a registry update.
+    assert sum(PRESENCE_GROUP in record.message for record in caplog.records) == 1
+    runtime.fire(MOTION)
+    assert group.state.presence_on is True
+    runtime.fire(MOTION, new=state("off"))
+    assert group.state.presence_on is False
+
+
+@pytest.mark.parametrize("changed_group", [PRESENCE_GROUP, NESTED_PRESENCE_GROUP])
+async def test_presence_membership_change_detects_new_feedback(runtime, empty_entity_registry, changed_group):
+    """Catch a feedback loop introduced by changing a group without an on/off edge."""
+    empty_entity_registry.async_get.side_effect = {OWN_ID: SimpleNamespace(platform="occupancy_fusion")}.get
+    runtime.states[PRESENCE_GROUP] = state("on", entity_id=[NESTED_PRESENCE_GROUP])
+    runtime.states[NESTED_PRESENCE_GROUP] = state("on", entity_id=[MOTION])
+    group = runtime.make_group({}, presence={"entity_id": [PRESENCE_GROUP]})
+    await group.async_start(OWN_ID, None)
+    runtime.clock[0] += timedelta(seconds=30)
+    assert group.state.presence_on is True
+
+    runtime.fire(changed_group, new=state("on", entity_id=[OWN_ID]))
+    await runtime.settle()
+
+    assert group.state.presence_on is False
+    assert group.state.until(runtime.clock[0]) == runtime.clock[0] + DELAY
+
+    runtime.fire(changed_group, new=state("on", entity_id=[MOTION]))
+    await runtime.settle()
+    assert group.state.presence_on is True
+
+
 async def test_absent_activity_field_creates_no_tracker_and_presence_only_works(runtime):
     """A group without activity fields is presence-only: no tracker, seed/presence/ping intact.
 
@@ -304,6 +352,39 @@ async def test_group_membership_change_resubscribes_only_that_field(runtime):
     assert group.state.deadline == NOW + DELAY
     runtime.fire("light.new")
     assert group.state.deadline == runtime.clock[0] + DELAY
+
+
+@pytest.mark.parametrize("intermediate", ["light.room", "group.room"])
+async def test_activity_follows_nested_group_membership_changes(runtime, intermediate):
+    """An intermediate group must remain watched even outside the activity domain."""
+    group = runtime.make_group({CONF_ACTIVITY_LIGHTS: {"entity_id": ["light.house"]}})
+    runtime.states["light.house"] = state("on", entity_id=[intermediate])
+    runtime.states[intermediate] = state("off", entity_id=[LAMP])
+    await group.async_start(OWN_ID, None)
+    runtime.clock[0] += timedelta(seconds=30)
+
+    runtime.fire(intermediate, new=state("on", entity_id=["light.new"]))
+    await runtime.settle()
+    assert group.state.deadline == NOW + DELAY
+
+    runtime.fire(LAMP)
+    assert group.state.deadline == NOW + DELAY
+    runtime.fire("light.new")
+    assert group.state.deadline == runtime.clock[0] + DELAY
+
+
+async def test_replacement_tracker_is_installed_before_unsubscribing(runtime):
+    """Keep the old listener alive so HA will deliver queued state-change events."""
+    group = runtime.make_group({CONF_ACTIVITY_LIGHTS: {"entity_id": ["light.house"]}})
+    runtime.states["light.house"] = state("off", entity_id=[LAMP])
+    await group.async_start(OWN_ID, None)
+    original = runtime.subscriptions[-1]
+
+    runtime.fire("light.house", new=state("off", entity_id=[LAMP, "light.new"]))
+    await runtime.settle()
+
+    assert original in runtime.subscriptions[-1].previous_active
+    original.unsubscribe.assert_called_once()
 
 
 async def test_setup_during_starting_waits_for_started(runtime):

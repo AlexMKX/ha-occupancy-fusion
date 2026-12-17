@@ -9,7 +9,7 @@ in an automation (see [Reacting to the sensor](#reacting-to-the-sensor)).
 Example: a tracked light switched on manually in an empty room is guaranteed at
 least `delay` of on-time, a motion sensor keeps the sensor on while the
 room is occupied, and after the last motion the lights go off `delay`
-later. The deadline survives a Home Assistant restart.
+later. The deadline survives a clean Home Assistant restart.
 
 Requires Home Assistant 2026.12.0 or newer.
 
@@ -62,14 +62,18 @@ Add a group either way; both write the same storage:
   tracked for membership changes.
 - The deadline is only ever extended, never shortened. Turning entities
   off does not cancel or shorten a running countdown.
-- Sensors created by Occupancy Fusion never count as presence, not even
-  when listed by entity id, so groups cannot hold themselves or each other
-  occupied.
+- Occupancy Fusion sensors and presence groups that contain them, even
+  through nested groups, do not count as presence. The integration cannot
+  detect feedback through template sensors; do not use a template that
+  reads an Occupancy Fusion sensor as a presence source.
 
 ### Restart
 
-The countdown resumes where it was: a deadline in the future is kept, one
-that passed while Home Assistant was down does not resurrect. On the very
+On a clean restart the countdown resumes where it was: a deadline in the
+future is kept, one that passed while Home Assistant was down does not
+resurrect. After an unclean shutdown the restored deadline can be up to
+about 15 minutes old (Home Assistant's RestoreState interval), so the
+minimum on-time guarantee holds across clean restarts only. On the very
 first start with no saved state, occupancy gets a full `delay`
 unconditionally, even if all activity entities are off, unknown or
 missing. MQTT devices may publish their states only after startup; this
@@ -99,7 +103,7 @@ to play, an MQTT-only device).
 
 ### `occupancy_fusion.set_group`
 
-Create or update a group. An existing `group_name` is replaced entirely.
+Admin only. Create or update a group. An existing `group_name` is replaced entirely.
 
 ```yaml
 action: occupancy_fusion.set_group
@@ -119,15 +123,15 @@ Fields:
 - `activity_lights`, `activity_switches` (targets, optional): the same
   target syntax as `presence`, filtered to lights and switches respectively.
 - `delay` (duration, required): `HH:MM:SS`, or a dict
-  `{hours: 0, minutes: 10, seconds: 0}`; `0` is allowed.
+  `{hours: 0, minutes: 10, seconds: 0}`; at least one whole second.
 
 ### `occupancy_fusion.delete_group`
 
-Remove a group and its two entities. Field: `group_name`.
+Admin only. Remove a group and its two entities. Field: `group_name`.
 
 ### `occupancy_fusion.dump_group`
 
-Return a `set_group` action block that recreates the group. Response-only:
+Admin only. Return a `set_group` action block that recreates the group. Response-only:
 tick "Show response" in Developer Tools → Actions, or use
 `response_variable`. The dump omits unset activity fields and can be pasted
 back into `set_group` unchanged, which makes backup, edit and migrate a

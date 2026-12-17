@@ -28,7 +28,7 @@ from .lingering import LingeringState, is_activity_transition
 _LOGGER = logging.getLogger(__name__)
 
 
-def expand_group_targets(hass, entity_ids: list[str]) -> list[str]:
+def expand_group_targets(hass: HomeAssistant, entity_ids: list[str], *, groups: set[str] | None = None) -> list[str]:
     """Recursively expand any group-like targets to their leaves.
 
     A list or tuple ``entity_id`` attribute identifies a group, including
@@ -40,10 +40,10 @@ def expand_group_targets(hass, entity_ids: list[str]) -> list[str]:
     light.a`` terminates without recursion.
 
     Tracking leaves catches activity when another member turns on without
-    changing the aggregate group's state.
+    changing the aggregate group's state. If provided, ``groups`` collects
+    every visited group for membership tracking.
     """
     seen: list[str] = []
-    seen_set: set[str] = set()
     visited: set[str] = set()
 
     def _walk(eid: str) -> None:
@@ -52,63 +52,69 @@ def expand_group_targets(hass, entity_ids: list[str]) -> list[str]:
         visited.add(eid)
 
         state = hass.states.get(eid)
-        is_group = False
-        children: list[str] = []
-        if state is not None:
-            attr = getattr(state, "attributes", {}) or {}
-            raw = attr.get("entity_id")
-            if isinstance(raw, list | tuple):
-                # State has an entity_id sequence attribute -> treat as group,
-                # even if the sequence is empty. An empty group has no leaves;
-                # it is NOT a self-leaf.
-                is_group = True
-                children = [c for c in raw if isinstance(c, str)]
-
-        if not is_group:
-            # Not a group (or late-loaded entity): treat as a leaf.
-            if eid not in seen_set:
-                seen.append(eid)
-                seen_set.add(eid)
+        if state is None or not isinstance(children := state.attributes.get("entity_id"), list | tuple):
+            seen.append(eid)
             return
 
-        # Group with possibly empty member list. Recurse into children;
-        # if children is empty, the group contributes no leaves.
+        if groups is not None:
+            groups.add(eid)
         for child in children:
-            _walk(child)
+            if isinstance(child, str):
+                _walk(child)
 
     for entity_id in entity_ids:
         _walk(entity_id)
     return seen
 
 
-def tracked_entities(hass: HomeAssistant, entities: set[str], *, field: str, selection: dict) -> set[str]:
-    """Filter resolved targets by domain and require a presence class for indirect presence."""
+def tracked_entities(
+    hass: HomeAssistant,
+    entities: set[str],
+    *,
+    field: str,
+    selection: dict,
+    presence_groups: set[str] | None = None,
+    feedback_groups: set[str] | None = None,
+) -> set[str]:
+    """Filter targets, optionally collecting presence groups to watch and warn about."""
     if field != CONF_PRESENCE:
-        # shortcut: nested intermediate group membership is not tracked; upgrade when nested groups are used.
-        expanded = entities | set(expand_group_targets(hass, sorted(entities)))
-        entities = expanded - async_extract_excluded_entity_ids(hass, TargetSelection(selection))
-    domain = "binary_sensor" if field == CONF_PRESENCE else ACTIVITY_DOMAINS[field]
-    entities = {eid for eid in entities if eid.startswith(f"{domain}.")}
-    if field != CONF_PRESENCE:
-        return entities
+        groups: set[str] = set()
+        leaves = set(expand_group_targets(hass, sorted(entities), groups=groups))
+        excluded = async_extract_excluded_entity_ids(hass, TargetSelection(selection))
+        domain = ACTIVITY_DOMAINS[field]
+        return groups | {eid for eid in leaves - excluded if eid.startswith(f"{domain}.")}
 
     registry = er.async_get(hass)
-    # Our own sensors never feed presence, so groups cannot hold each other occupied.
-    entities = {eid for eid in entities if not ((entry := registry.async_get(eid)) and entry.platform == DOMAIN)}
     explicit = TargetSelection(selection).entity_ids
-    if not (indirect := entities - explicit):
-        return entities
-
-    presence = entities & explicit
-    for entity_id in indirect:
-        if entry := registry.async_get(entity_id):
-            device_class = entry.device_class or entry.original_device_class
-        elif state := hass.states.get(entity_id):
-            device_class = state.attributes.get(ATTR_DEVICE_CLASS)
-        else:
+    presence: set[str] = set()
+    for entity_id in entities:
+        if not entity_id.startswith("binary_sensor."):
             continue
-        if isinstance(device_class, str) and device_class in PRESENCE_DEVICE_CLASSES:
-            presence.add(entity_id)
+        entry = registry.async_get(entity_id)
+        if entry is not None and entry.platform == DOMAIN:
+            continue
+        if entity_id not in explicit:
+            if entry is not None:
+                device_class = entry.device_class or entry.original_device_class
+            elif state := hass.states.get(entity_id):
+                device_class = state.attributes.get(ATTR_DEVICE_CLASS)
+            else:
+                continue
+            if not isinstance(device_class, str) or device_class not in PRESENCE_DEVICE_CLASSES:
+                continue
+
+        groups: set[str] = set()
+        leaves = expand_group_targets(hass, [entity_id], groups=groups)
+        if presence_groups is not None:
+            presence_groups.update(groups)
+        if groups and any(
+            (member := registry.async_get(eid)) is not None and member.platform == DOMAIN
+            for eid in groups.union(leaves)
+        ):
+            if feedback_groups is not None:
+                feedback_groups.add(entity_id)
+            continue
+        presence.add(entity_id)
     return presence
 
 
@@ -185,11 +191,11 @@ class LingeringGroup:
     async def _subscribe(self, field: str) -> None:
         if self._stopped:
             return
-        if unsub := self._subscriptions.pop(field, None):
-            unsub()
         selection = self._selections[field]
         presence = field == CONF_PRESENCE
         if not TargetSelection(selection).has_any_target:
+            if unsub := self._subscriptions.pop(field, None):
+                unsub()
             _LOGGER.debug(
                 "Group %s (%s): %s subscription resolved 0 entities",
                 self.name,
@@ -197,49 +203,81 @@ class LingeringGroup:
                 field,
             )
             if presence:
-                self._presence_updated(set(), set(), {})
+                self._presence_updated(set(), {})
             return
 
-        has_entities = False
+        presence_entities: set[str] = set()
+        watched_entities: set[str] = set()
+        warned_feedback: set[str] = set()
 
         def entity_filter(entities: set[str]) -> set[str]:
-            nonlocal has_entities
-            result = tracked_entities(self.hass, entities, field=field, selection=selection)
-            has_entities = bool(result)
+            nonlocal watched_entities
+            groups: set[str] = set()
+            feedback: set[str] = set()
+            result = tracked_entities(
+                self.hass, entities, field=field, selection=selection, presence_groups=groups, feedback_groups=feedback
+            )
+            for entity_id in sorted(feedback - warned_feedback):
+                _LOGGER.warning(
+                    "Group %s: ignoring presence target %s because it contains an %s entity",
+                    self.name,
+                    entity_id,
+                    DOMAIN,
+                )
+            warned_feedback.update(feedback)
+            watched = result | groups
+            if presence:
+                # HA skips on_entities_update if only which watched entities count as presence changed.
+                if watched == watched_entities and result != presence_entities:
+                    self._presence_updated(result, {eid: self.hass.states.get(eid) for eid in result})
+                presence_entities.clear()
+                presence_entities.update(result)
+            watched_entities = watched
             _LOGGER.debug(
                 "Group %s (%s): %s subscription resolved %d entities",
                 self.name,
                 self._own_entity_id,
                 field,
-                len(result),
+                len(watched),
             )
-            return result
+            return watched
+
+        @callback
+        def on_entities_update(_added: set[str], _removed: set[str], states: Mapping[str, State | None]) -> None:
+            self._presence_updated(presence_entities, states)
 
         unsub = await async_track_target_selector_state_change_event(
             self.hass,
             selection,
-            self._presence_changed if presence else partial(self._activity_changed, field),
+            partial(self._presence_changed, presence_entities) if presence else partial(self._activity_changed, field),
             entity_filter=entity_filter,
-            on_entities_update=self._presence_updated if presence else None,
+            on_entities_update=on_entities_update if presence else None,
         )
         if self._stopped:
             unsub()
-        else:
-            self._subscriptions[field] = unsub
-        if presence and not has_entities:
-            self._presence_updated(set(), set(), {})
+            return
+        # Keep HA's shared listener alive until the replacement can receive queued events.
+        previous_unsub = self._subscriptions.get(field)
+        self._subscriptions[field] = unsub
+        if previous_unsub:
+            previous_unsub()
+        if presence and not watched_entities:
+            self._presence_updated(set(), {})
 
     @callback
-    def _presence_updated(self, _added: set[str], _removed: set[str], states: Mapping[str, State | None]) -> None:
+    def _presence_updated(self, entities: set[str], states: Mapping[str, State | None]) -> None:
         self.state.set_presence(
-            any(state is not None and state.state == STATE_ON for state in states.values()), dt_util.utcnow()
+            any((state := states.get(eid)) is not None and state.state == STATE_ON for eid in entities),
+            dt_util.utcnow(),
         )
         self._changed()
 
     @callback
-    def _presence_changed(self, data: TargetStateChangedData) -> None:
+    def _presence_changed(self, entities: set[str], data: TargetStateChangedData) -> None:
         event = data.state_change_event.data
         old, new = event["old_state"], event["new_state"]
+        if self._refresh_on_membership_change(CONF_PRESENCE, old, new) or event["entity_id"] not in entities:
+            return
         if (old is not None and old.state == STATE_ON) != (new is not None and new.state == STATE_ON):
             _LOGGER.debug(
                 "Group %s: presence %s %s -> %s",
@@ -248,7 +286,7 @@ class LingeringGroup:
                 old.state if old else None,
                 new.state if new else None,
             )
-        self._presence_updated(set(), set(), data.targeted_entity_states)
+        self._presence_updated(entities, data.targeted_entity_states)
 
     @callback
     def _activity_changed(self, field: str, data: TargetStateChangedData) -> None:
@@ -261,11 +299,16 @@ class LingeringGroup:
             _LOGGER.debug("Group %s: activity accepted from %s", self.name, event["entity_id"])
             self.state.activity(dt_util.utcnow())
             self._changed()
+        self._refresh_on_membership_change(field, old, new)
+
+    @callback
+    def _refresh_on_membership_change(self, field: str, old: State | None, new: State | None) -> bool:
         membership_changed = (old.attributes.get("entity_id") if old else None) != (
             new.attributes.get("entity_id") if new else None
         )
         if membership_changed and ((task := self._refresh_tasks.get(field)) is None or task.done()):
             self._refresh_tasks[field] = self.hass.async_create_task(self._subscribe(field))
+        return membership_changed
 
     @callback
     def ping(self) -> None:

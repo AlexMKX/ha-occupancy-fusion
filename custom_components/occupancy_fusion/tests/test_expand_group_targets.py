@@ -83,23 +83,16 @@ class TestExpandGroupTargets:
         ]
 
     def test_cycle_is_broken(self):
-        """A → B → A must terminate and yield no duplicates."""
+        """A cycle does not make either group a leaf or hide a real leaf."""
         hass = _hass_with_states(
             {
                 "light.a": ["light.b"],
                 "light.b": ["light.a"],
             }
         )
-        # Either order is acceptable; pin the de-duped result as a set.
-        result = expand_group_targets(hass, ["light.a"])
-        # The traversal visits a, then via a's children visits b, then
-        # b's children would re-visit a which is already in the visited
-        # set, so neither node has children left to add.  The leaves
-        # observed by the traversal end up as a/b themselves (whichever
-        # closes the cycle first).
-        assert set(result) <= {"light.a", "light.b"}
-        # Crucially: terminates and does not blow the stack / loop.
-        assert len(result) <= 2
+        assert expand_group_targets(hass, ["light.a"]) == []
+        hass = _hass_with_states({"light.a": ["light.b"], "light.b": ["light.a", "light.leaf"]})
+        assert expand_group_targets(hass, ["light.a"]) == ["light.leaf"]
 
     def test_missing_entity_treated_as_leaf(self):
         """A target that does not (yet) exist in hass.states is kept as

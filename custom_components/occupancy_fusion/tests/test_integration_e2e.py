@@ -325,13 +325,20 @@ class TestGroupStorage:
         Validates: the subentry removal reloads the entry and the entity
         registry drops the orphaned entities (no ``unavailable`` leftovers).
         Code: custom_components/occupancy_fusion/services.py::handle_delete_group
-        Assertion: occupancy and timestamp entities return 404 after deletion.
+        Assertion: both entities return 404 and are absent from the entity registry.
         """
-        await make_group(ha, "doomed")
+        name = "doomed"
+        occupancy = await make_group(ha, name)
+        until = until_entity(name)
+        entities = {occupancy, until}
+        before = await ha.ws_command({"type": "config/entity_registry/list"})
+        assert entities <= {entry["entity_id"] for entry in before}
 
-        await ha.delete_group("doomed")
-        await ha.wait_gone(occupancy_entity("doomed"))
-        await ha.wait_gone(until_entity("doomed"))
+        await ha.delete_group(name)
+        await ha.wait_gone(occupancy)
+        await ha.wait_gone(until)
+        after = await ha.ws_command({"type": "config/entity_registry/list"})
+        assert entities.isdisjoint(entry["entity_id"] for entry in after)
 
     async def test_subentry_flow_creates_group(self, ha: HAInstance) -> None:
         """Adding a group through the UI flow creates the same entities as ``set_group``.

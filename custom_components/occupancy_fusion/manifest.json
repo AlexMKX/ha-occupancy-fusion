@@ -1,7 +1,7 @@
 {
   "domain": "occupancy_fusion",
   "name": "Occupancy Fusion",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "documentation": "https://github.com/AlexMKX/ha-occupancy-fusion",
   "issue_tracker": "https://github.com/AlexMKX/ha-occupancy-fusion",
   "requirements": [],

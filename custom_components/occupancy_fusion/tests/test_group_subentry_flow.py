@@ -173,6 +173,21 @@ async def test_user_step_empty_target_shows_field_error() -> None:
     assert suggested["delay"] == {"minutes": 10}
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("presence", {"entity_id": []}, "invalid_target"),
+        ("activity_lights", {"entity_id": "switch.invalid"}, "invalid_target"),
+        ("delay", {"seconds": 0.5}, "invalid_delay"),
+    ],
+)
+async def test_user_step_rejects_same_semantic_errors_as_service(field, value, error) -> None:
+    """The UI must not store inputs the set_group service rejects."""
+    result = await _flow(SOURCE_USER).async_step_user({**FORM_INPUT, field: value})
+    assert result["type"] == "form"
+    assert result["errors"] == {field: error}
+
+
 async def test_user_step_negative_delay_errors_on_delay_field() -> None:
     """A negative duration is reported on the delay field, not as a target error.
 
