@@ -39,17 +39,21 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 
-def _target_schema(domain: str) -> vol.All:
+def _target_schema(domain: str, *, required: bool) -> vol.All:
+    domains = (domain,) if required else (domain, "group")
+
     def validate_target(target: dict[str, Any]) -> dict[str, Any]:
         if not any(target.get(key) for key in cv.TARGET_ID_KEYS):
-            msg = "Specify at least one target"
-            raise vol.Invalid(msg)
-        if any(split_entity_id(eid)[0] != domain for eid in target.get("entity_id", ())):
-            msg = f"Explicit entity_id targets must be in the {domain} domain"
+            if required:
+                msg = "Specify at least one target"
+                raise vol.Invalid(msg)
+            return {}
+        if any(split_entity_id(eid)[0] not in domains for eid in target.get("entity_id", ())):
+            msg = f"Explicit entity_id target domains must be: {', '.join(domains)}"
             raise vol.Invalid(msg)
         return target
 
-    return vol.All(vol.Schema(cv.TARGET_FIELDS), validate_target)
+    return vol.All(vol.Schema(cv.TARGET_FIELDS), cv.exclude_requires_target, validate_target)
 
 
 def _whole_second_delay(delay: timedelta) -> timedelta:
@@ -60,8 +64,8 @@ def _whole_second_delay(delay: timedelta) -> timedelta:
 
 
 FIELD_VALIDATORS = {
-    CONF_PRESENCE: _target_schema("binary_sensor"),
-    **{field: _target_schema(domain) for field, domain in ACTIVITY_DOMAINS.items()},
+    CONF_PRESENCE: _target_schema("binary_sensor", required=True),
+    **{field: _target_schema(domain, required=False) for field, domain in ACTIVITY_DOMAINS.items()},
     CONF_DELAY: vol.All(cv.time_period, _whole_second_delay),
 }
 
@@ -88,7 +92,7 @@ def group_data(call_data: dict[str, Any]) -> dict[str, Any]:
     """
     return {
         CONF_PRESENCE: call_data[CONF_PRESENCE],
-        **{field: call_data[field] for field in ACTIVITY_DOMAINS if field in call_data},
+        **{field: call_data[field] for field in ACTIVITY_DOMAINS if call_data.get(field)},
         CONF_DELAY: int(call_data[CONF_DELAY].total_seconds()),
     }
 

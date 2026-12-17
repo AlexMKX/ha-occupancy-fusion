@@ -17,6 +17,7 @@ DELAY = timedelta(seconds=60)
 OWN_ID = "binary_sensor.kitchen_lingering_occupancy"
 MOTION = "binary_sensor.motion"
 LAMP = "light.lamp"
+DEFAULT_EDGE = object()
 PRESENCE_GROUP = "binary_sensor.house_presence"
 NESTED_PRESENCE_GROUP = "binary_sensor.room_presence"
 AREA_MOTION = "binary_sensor.area_motion"
@@ -100,11 +101,16 @@ async def runtime(hass, monkeypatch):
         groups.append(group)
         return group
 
-    def fire(entity_id=LAMP, *, old=None, new=None):
+    def fire(entity_id=LAMP, *, old=None, new=DEFAULT_EDGE):
         """Dispatch a state change only to active subscribers, with the current snapshot."""
-        old = old if old is not None else states.get(entity_id, state("off"))
-        new = new if new is not None else state("on")
-        states[entity_id] = new
+        old = old if old is not None else states.get(entity_id)
+        if new is DEFAULT_EDGE:
+            old = old if old is not None else state("off")
+            new = state("on")
+        if new is None:
+            states.pop(entity_id, None)
+        else:
+            states[entity_id] = new
         event = SimpleNamespace(
             state_change_event=SimpleNamespace(data={"entity_id": entity_id, "old_state": old, "new_state": new}),
         )
@@ -137,17 +143,16 @@ async def runtime(hass, monkeypatch):
         await group.async_stop()
 
 
-async def test_area_activity_tracks_only_its_own_domain_per_field(runtime):
-    """Area-resolved activity tracks lights and switches only, each in its own tracker.
+async def test_area_activity_counts_only_its_own_domain_per_field(runtime):
+    """Area-resolved activity watches all members, but only lights or switches count per field.
 
     Validates: the runtime domain filter is the real guarantee behind the
     picker's selector filter, so a motion sensor, a temperature sensor or a
     button in the area never counts as activity; only the lights tracker's
     ``off -> on`` extends the deadline.
     Code: custom_components/occupancy_fusion/runtime.py::tracked_entities / LingeringGroup._subscribe
-    Assertion: lights tracker tracks ``light.lamp`` only, switches tracker
-    ``switch.fan`` only, presence ``binary_sensor.motion``; a binary_sensor
-    ``off -> on`` in the area leaves the deadline unchanged; a light's extends it.
+    Assertion: an area binary sensor leaves the deadline unchanged, while
+    a light or switch's ``off -> on`` extends it.
     """
     group = runtime.make_group(
         {field: {"area_id": "kitchen"} for field in (CONF_ACTIVITY_LIGHTS, CONF_ACTIVITY_SWITCHES)}
@@ -155,11 +160,7 @@ async def test_area_activity_tracks_only_its_own_domain_per_field(runtime):
     await group.async_start(OWN_ID, None)
     runtime.clock[0] += timedelta(seconds=30)
 
-    assert {frozenset(sub.entities) for sub in runtime.subscriptions} == {
-        frozenset({MOTION}),
-        frozenset({LAMP}),
-        frozenset({"switch.fan"}),
-    }
+    assert [sub.entities for sub in runtime.subscriptions] == [{MOTION}, AREA, AREA]
 
     runtime.fire(AREA_MOTION)
     assert group.state.deadline == NOW + DELAY
@@ -234,6 +235,36 @@ async def test_presence_membership_change_detects_new_feedback(runtime, empty_en
     runtime.fire(changed_group, new=state("on", entity_id=[MOTION]))
     await runtime.settle()
     assert group.state.presence_on is True
+
+
+async def test_presence_detects_feedback_after_nested_group_reloads(runtime, empty_entity_registry):
+    """Keep watching a nested group when HA drops its membership attribute."""
+    empty_entity_registry.async_get.side_effect = {OWN_ID: SimpleNamespace(platform="occupancy_fusion")}.get
+    runtime.states[PRESENCE_GROUP] = state("on", entity_id=[NESTED_PRESENCE_GROUP])
+    runtime.states[NESTED_PRESENCE_GROUP] = state("on", entity_id=[MOTION])
+    group = runtime.make_group({}, presence={"entity_id": [PRESENCE_GROUP]})
+    await group.async_start(OWN_ID, None)
+    assert group.state.presence_on is True
+
+    runtime.fire(NESTED_PRESENCE_GROUP, new=state("unavailable"))
+    await runtime.settle()
+    runtime.fire(NESTED_PRESENCE_GROUP, new=state("on", entity_id=[OWN_ID]))
+    await runtime.settle()
+
+    assert group.state.presence_on is False
+
+
+async def test_registry_refilter_drops_presence_without_changing_watched_ids(runtime, empty_entity_registry):
+    """A registry-only feedback discovery must clear presence even without a state event."""
+    runtime.states[PRESENCE_GROUP] = state("on", entity_id=[OWN_ID])
+    group = runtime.make_group({}, presence={"entity_id": [PRESENCE_GROUP]})
+    await group.async_start(OWN_ID, None)
+    assert group.state.presence_on is True
+    subscription = runtime.subscriptions[-1]
+
+    empty_entity_registry.async_get.side_effect = {OWN_ID: SimpleNamespace(platform="occupancy_fusion")}.get
+    assert subscription.refilter() == subscription.entities
+    assert group.state.presence_on is False
 
 
 async def test_absent_activity_field_creates_no_tracker_and_presence_only_works(runtime):
@@ -370,6 +401,27 @@ async def test_activity_follows_nested_group_membership_changes(runtime, interme
     runtime.fire(LAMP)
     assert group.state.deadline == NOW + DELAY
     runtime.fire("light.new")
+    assert group.state.deadline == runtime.clock[0] + DELAY
+
+
+@pytest.mark.parametrize("gap", ["unavailable", "removed"])
+async def test_activity_resumes_after_old_style_group_reloads(runtime, gap):
+    """Reappearance of a cross-domain group must restore its light activity tracker."""
+    target = "group.lights"
+    group = runtime.make_group({CONF_ACTIVITY_LIGHTS: {"entity_id": [target]}})
+    runtime.states[target] = state("off", entity_id=[LAMP, "switch.fan"])
+    runtime.states[LAMP] = state("off")
+    await group.async_start(OWN_ID, None)
+    runtime.clock[0] += timedelta(seconds=30)
+
+    runtime.fire(target, new=state("unavailable") if gap == "unavailable" else None)
+    await runtime.settle()
+    runtime.fire(target, new=state("off", entity_id=[LAMP, "switch.fan"]))
+    await runtime.settle()
+
+    runtime.fire("switch.fan")
+    assert group.state.deadline == NOW + DELAY
+    runtime.fire(LAMP)
     assert group.state.deadline == runtime.clock[0] + DELAY
 
 

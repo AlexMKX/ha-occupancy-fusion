@@ -83,17 +83,17 @@ def _suggested(form: dict[str, Any]) -> dict[str, Any]:
 
 @pytest.mark.parametrize(("field", "domain"), [("activity_lights", "light"), ("activity_switches", "switch")])
 def test_activity_selectors_are_domain_filtered(field: str, domain: str) -> None:
-    """Each activity field's picker only offers its own domain on both forms.
+    """Each activity field's picker offers its domain and old-style groups on both forms.
 
     Validates: the selector is what limits the frontend picker to lights or
     switches; a missing filter would offer every entity in a picked area.
     Code: custom_components/occupancy_fusion/config_flow.py::GROUP_FIELDS
-    Assertion: HA serialises an optional target selector scoped to this domain.
+    Assertion: HA serialises an optional target selector scoped to this domain and ``group``.
     """
     for step in FORM_SCHEMAS.values():
         marker, selector = next((key, selector) for key, selector in step.schema.items() if key.schema == field)
         assert isinstance(marker, vol.Optional)
-        assert selector.serialize() == {"selector": {"target": {"entity": [{"domain": [domain]}]}}}
+        assert selector.serialize() == {"selector": {"target": {"entity": [{"domain": [domain, "group"]}]}}}
 
 
 async def test_user_step_creates_subentry_in_storage_shape() -> None:
@@ -114,7 +114,7 @@ async def test_user_step_creates_subentry_in_storage_shape() -> None:
 
 
 @pytest.mark.parametrize("field", ACTIVITY_FIELDS)
-@pytest.mark.parametrize("empty", [{}, None], ids=["empty", "absent"])
+@pytest.mark.parametrize("empty", [{}, {"entity_id": []}, None], ids=["empty", "empty_ids", "absent"])
 async def test_user_step_empty_activity_stored_as_absent(field: str, empty) -> None:
     """An empty or absent activity field is stored as absent, not as ``{}``.
 

@@ -28,7 +28,7 @@ from .lingering import LingeringState, is_activity_transition
 _LOGGER = logging.getLogger(__name__)
 
 
-def expand_group_targets(hass: HomeAssistant, entity_ids: list[str], *, groups: set[str] | None = None) -> list[str]:
+def expand_group_targets(hass: HomeAssistant, entity_ids: list[str], *, visited: set[str] | None = None) -> list[str]:
     """Recursively expand any group-like targets to their leaves.
 
     A list or tuple ``entity_id`` attribute identifies a group, including
@@ -40,11 +40,11 @@ def expand_group_targets(hass: HomeAssistant, entity_ids: list[str], *, groups: 
     light.a`` terminates without recursion.
 
     Tracking leaves catches activity when another member turns on without
-    changing the aggregate group's state. If provided, ``groups`` collects
-    every visited group for membership tracking.
+    changing the aggregate group's state. Pass an empty ``visited`` set to
+    retain every reachable ID, even if it is temporarily missing or unavailable.
     """
     seen: list[str] = []
-    visited: set[str] = set()
+    visited = set() if visited is None else visited
 
     def _walk(eid: str) -> None:
         if eid in visited:
@@ -56,8 +56,6 @@ def expand_group_targets(hass: HomeAssistant, entity_ids: list[str], *, groups: 
             seen.append(eid)
             return
 
-        if groups is not None:
-            groups.add(eid)
         for child in children:
             if isinstance(child, str):
                 _walk(child)
@@ -73,16 +71,15 @@ def tracked_entities(
     *,
     field: str,
     selection: dict,
-    presence_groups: set[str] | None = None,
+    watched: set[str] | None = None,
     feedback_groups: set[str] | None = None,
 ) -> set[str]:
-    """Filter targets, optionally collecting presence groups to watch and warn about."""
+    """Return counting targets separately from IDs watched for membership changes."""
     if field != CONF_PRESENCE:
-        groups: set[str] = set()
-        leaves = set(expand_group_targets(hass, sorted(entities), groups=groups))
+        leaves = set(expand_group_targets(hass, sorted(entities), visited=watched))
         excluded = async_extract_excluded_entity_ids(hass, TargetSelection(selection))
         domain = ACTIVITY_DOMAINS[field]
-        return groups | {eid for eid in leaves - excluded if eid.startswith(f"{domain}.")}
+        return {eid for eid in leaves - excluded if eid.startswith(f"{domain}.")}
 
     registry = er.async_get(hass)
     explicit = TargetSelection(selection).entity_ids
@@ -103,13 +100,13 @@ def tracked_entities(
             if not isinstance(device_class, str) or device_class not in PRESENCE_DEVICE_CLASSES:
                 continue
 
-        groups: set[str] = set()
-        leaves = expand_group_targets(hass, [entity_id], groups=groups)
-        if presence_groups is not None:
-            presence_groups.update(groups)
-        if groups and any(
+        members: set[str] = set()
+        expand_group_targets(hass, [entity_id], visited=members)
+        if watched is not None:
+            watched.update(members)
+        if any(
             (member := registry.async_get(eid)) is not None and member.platform == DOMAIN
-            for eid in groups.union(leaves)
+            for eid in members - {entity_id}
         ):
             if feedback_groups is not None:
                 feedback_groups.add(entity_id)
@@ -206,16 +203,16 @@ class LingeringGroup:
                 self._presence_updated(set(), {})
             return
 
-        presence_entities: set[str] = set()
+        counted_entities: set[str] = set()
         watched_entities: set[str] = set()
         warned_feedback: set[str] = set()
 
         def entity_filter(entities: set[str]) -> set[str]:
             nonlocal watched_entities
-            groups: set[str] = set()
+            watched: set[str] = set()
             feedback: set[str] = set()
             result = tracked_entities(
-                self.hass, entities, field=field, selection=selection, presence_groups=groups, feedback_groups=feedback
+                self.hass, entities, field=field, selection=selection, watched=watched, feedback_groups=feedback
             )
             for entity_id in sorted(feedback - warned_feedback):
                 _LOGGER.warning(
@@ -225,13 +222,11 @@ class LingeringGroup:
                     DOMAIN,
                 )
             warned_feedback.update(feedback)
-            watched = result | groups
-            if presence:
-                # HA skips on_entities_update if only which watched entities count as presence changed.
-                if watched == watched_entities and result != presence_entities:
-                    self._presence_updated(result, {eid: self.hass.states.get(eid) for eid in result})
-                presence_entities.clear()
-                presence_entities.update(result)
+            # HA skips on_entities_update if only which watched entities count as presence changed.
+            if presence and watched == watched_entities and result != counted_entities:
+                self._presence_updated(result, {eid: self.hass.states.get(eid) for eid in result})
+            counted_entities.clear()
+            counted_entities.update(result)
             watched_entities = watched
             _LOGGER.debug(
                 "Group %s (%s): %s subscription resolved %d entities",
@@ -244,12 +239,14 @@ class LingeringGroup:
 
         @callback
         def on_entities_update(_added: set[str], _removed: set[str], states: Mapping[str, State | None]) -> None:
-            self._presence_updated(presence_entities, states)
+            self._presence_updated(counted_entities, states)
 
         unsub = await async_track_target_selector_state_change_event(
             self.hass,
             selection,
-            partial(self._presence_changed, presence_entities) if presence else partial(self._activity_changed, field),
+            partial(self._presence_changed, counted_entities)
+            if presence
+            else partial(self._activity_changed, field, counted_entities),
             entity_filter=entity_filter,
             on_entities_update=on_entities_update if presence else None,
         )
@@ -289,9 +286,12 @@ class LingeringGroup:
         self._presence_updated(entities, data.targeted_entity_states)
 
     @callback
-    def _activity_changed(self, field: str, data: TargetStateChangedData) -> None:
+    def _activity_changed(self, field: str, entities: set[str], data: TargetStateChangedData) -> None:
         event = data.state_change_event.data
         old, new = event["old_state"], event["new_state"]
+        self._refresh_on_membership_change(field, old, new)
+        if event["entity_id"] not in entities:
+            return
         is_group = any(
             state is not None and isinstance(state.attributes.get("entity_id"), list | tuple) for state in (old, new)
         )
@@ -299,7 +299,6 @@ class LingeringGroup:
             _LOGGER.debug("Group %s: activity accepted from %s", self.name, event["entity_id"])
             self.state.activity(dt_util.utcnow())
             self._changed()
-        self._refresh_on_membership_change(field, old, new)
 
     @callback
     def _refresh_on_membership_change(self, field: str, old: State | None, new: State | None) -> bool:

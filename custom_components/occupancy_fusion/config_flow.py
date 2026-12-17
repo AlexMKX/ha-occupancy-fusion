@@ -30,7 +30,7 @@ GROUP_FIELDS = vol.Schema(
     {
         vol.Required(CONF_PRESENCE): TargetSelector(TargetSelectorConfig(entity={"domain": "binary_sensor"})),
         **{
-            vol.Optional(field): TargetSelector(TargetSelectorConfig(entity={"domain": domain}))
+            vol.Optional(field): TargetSelector(TargetSelectorConfig(entity={"domain": [domain, "group"]}))
             for field, domain in ACTIVITY_DOMAINS.items()
         },
         vol.Required(CONF_DELAY): DurationSelector(DurationSelectorConfig(enable_day=True)),
@@ -63,7 +63,7 @@ def _validate(user_input: Mapping[str, Any]) -> dict[str, Any]:
     validated = {}
     for field, check in FIELD_VALIDATORS.items():
         value = user_input.get(field)
-        if field in ACTIVITY_DOMAINS and (value is None or value == {}):
+        if field in ACTIVITY_DOMAINS and value is None:
             continue
         # A one-key schema, so the raised error's path names the field.
         validated[field] = vol.Schema({vol.Required(field): check})({field: value})[field]

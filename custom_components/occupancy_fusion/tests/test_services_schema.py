@@ -23,11 +23,10 @@ from __future__ import annotations
 import json
 from itertools import combinations
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 import voluptuous as vol
-from homeassistant.core import Context, HomeAssistant
+from homeassistant.core import Context, ServiceRegistry
 from homeassistant.exceptions import ServiceValidationError, Unauthorized
 
 from custom_components.occupancy_fusion.const import CONF_DELAY, CONF_PRESENCE
@@ -75,17 +74,17 @@ def test_group_name_is_trimmed(schema) -> None:
 
 
 @pytest.mark.parametrize("service", ["set_group", "delete_group", "dump_group"])
-async def test_storage_service_rejects_non_admin_but_accepts_admin(tmp_path, service: str) -> None:
+async def test_storage_service_rejects_non_admin_but_accepts_admin(hass, service: str) -> None:
     """Deny non-admin users before accessing group storage, even on dumps."""
-    app = HomeAssistant(str(tmp_path))
-    app.auth = SimpleNamespace(async_get_user=_get_test_user)
-    app.config_entries = MagicMock()
-    app.config_entries.async_entries.return_value = []
-    await async_register_services(app)
+    hass.services = ServiceRegistry(hass)
+    hass.auth = SimpleNamespace(async_get_user=_get_test_user)
+    hass.async_run_hass_job.side_effect = lambda job, call: job.target(call)
+    hass.config_entries.async_entries.return_value = []
+    await async_register_services(hass)
     payload = PAYLOAD if service == "set_group" else {"group_name": "k"}
 
     with pytest.raises(Unauthorized):
-        await app.services.async_call(
+        await hass.services.async_call(
             "occupancy_fusion",
             service,
             payload,
@@ -93,10 +92,10 @@ async def test_storage_service_rejects_non_admin_but_accepts_admin(tmp_path, ser
             return_response=service == "dump_group",
             context=Context(user_id="user"),
         )
-    app.config_entries.async_entries.assert_not_called()
+    hass.config_entries.async_entries.assert_not_called()
 
     with pytest.raises(ServiceValidationError) as err:
-        await app.services.async_call(
+        await hass.services.async_call(
             "occupancy_fusion",
             service,
             payload,
@@ -177,19 +176,27 @@ def test_exclude_only_target_rejected() -> None:
         SET_GROUP_SCHEMA({**PAYLOAD, "presence": {"exclude": {"entity_id": "binary_sensor.a"}}})
 
 
-@pytest.mark.parametrize("field", [CONF_PRESENCE, *ACTIVITY_TARGETS])
-def test_empty_target_rejected(field: str) -> None:
-    """A supplied service target must contain at least one target id kind.
-
-    Validates: ``cv.TARGET_FIELDS`` alone accepts ``{}`` (partial targets
-    while typing); a stored group must not, an empty presence would make
-    the sensor permanently un-occupied.
-    Code: custom_components/occupancy_fusion/services.py::SET_GROUP_SCHEMA
-    Assertion: ``vol.Invalid`` for ``{}``.
-    """
+def test_empty_presence_target_rejected() -> None:
+    """A group must have a nonempty presence target."""
     with pytest.raises(vol.Invalid) as err:
-        SET_GROUP_SCHEMA({**PAYLOAD, field: {}})
-    assert err.value.path[0] == field
+        SET_GROUP_SCHEMA({**PAYLOAD, CONF_PRESENCE: {}})
+    assert err.value.path[0] == CONF_PRESENCE
+
+
+@pytest.mark.parametrize("field", ACTIVITY_TARGETS)
+@pytest.mark.parametrize("target", [{}, {"entity_id": []}])
+def test_empty_activity_target_is_omitted(field: str, target: dict) -> None:
+    """An empty optional activity target must not become a stored tracker."""
+    stored = group_data(SET_GROUP_SCHEMA({**PAYLOAD, field: target}))
+    assert field not in stored
+    assert field not in dump_data("k", stored)["data"]
+
+
+@pytest.mark.parametrize("field", ACTIVITY_TARGETS)
+def test_activity_accepts_old_style_group_id(field: str) -> None:
+    """An old-style group can supply members for either activity field."""
+    stored = group_data(SET_GROUP_SCHEMA({**PAYLOAD, field: {"entity_id": "group.room"}}))
+    assert stored[field] == {"entity_id": ["group.room"]}
 
 
 def test_group_data_roundtrip() -> None:

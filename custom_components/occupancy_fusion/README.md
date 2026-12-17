@@ -37,8 +37,9 @@ targets count, even if the Area contains other domains. Leave both fields
 blank for a presence-only group. For other domains, use `occupancy_fusion.ping`
 from an automation to extend a running countdown.
 
-Group targets are expanded to their members, so switching on a second lamp
-in an already-on light group counts as activity.
+Either activity field can select old-style `group.*` entities. Group
+targets are expanded to their members, so switching on a second lamp in
+an already-on light group counts as activity.
 
 Presence selected by device, area, floor or label counts only binary
 sensors with device class `occupancy`, `motion` or `presence`. To use a

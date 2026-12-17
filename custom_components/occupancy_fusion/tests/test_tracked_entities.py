@@ -127,19 +127,21 @@ def test_activity_filter_expands_group_to_leaves(hass):
     hass.states.get.side_effect = lambda eid: SimpleNamespace(
         attributes={"entity_id": ["light.a", "light.b"]} if eid == "light.all" else {}
     )
+    watched: set[str] = set()
     with patch("custom_components.occupancy_fusion.runtime.async_extract_excluded_entity_ids", return_value=set()):
-        assert tracked_entities(hass, {"light.all"}, field=CONF_ACTIVITY_LIGHTS, selection={}) == {
-            "light.all",
+        assert tracked_entities(hass, {"light.all"}, field=CONF_ACTIVITY_LIGHTS, selection={}, watched=watched) == {
             "light.a",
             "light.b",
         }
+    assert watched == {"light.all", "light.a", "light.b"}
 
 
 def test_activity_exclude_applies_after_expansion(hass):
-    """Expanding an included group must never reintroduce excluded leaves."""
+    """Watch excluded leaves for membership changes, but never count their activity."""
     hass.states.get.side_effect = lambda eid: SimpleNamespace(
         attributes={"entity_id": ["light.a", "light.b"]} if eid == "light.all" else {}
     )
+    watched: set[str] = set()
     with patch(
         "custom_components.occupancy_fusion.runtime.async_extract_excluded_entity_ids", return_value={"light.b"}
     ):
@@ -148,7 +150,9 @@ def test_activity_exclude_applies_after_expansion(hass):
             {"light.all"},
             field=CONF_ACTIVITY_LIGHTS,
             selection={"entity_id": ["light.all"], "exclude": {"entity_id": ["light.b"]}},
-        ) == {"light.all", "light.a"}
+            watched=watched,
+        ) == {"light.a"}
+    assert watched == {"light.all", "light.a", "light.b"}
 
 
 # What HA resolves an ``area_id: kitchen`` target to: one entity per domain.
@@ -167,32 +171,30 @@ def _area_hass(hass):
     hass.states.get.side_effect = lambda eid: SimpleNamespace(attributes=AREA_ENTITIES.get(eid, {}))
 
 
-def test_lights_tracker_keeps_only_lights_of_the_area(hass):
-    """An area-resolved lights target tracks lights only, plus same-domain groups for membership.
+def test_lights_tracker_counts_only_light_leaves_of_the_area(hass):
+    """An area-resolved lights target watches all entities but counts light leaves only.
 
     Validates: the runtime domain filter is the real guarantee (the selector
     only limits the picker), so a motion sensor, a temperature sensor or a
     button in the area can never count as activity.
     Code: custom_components/occupancy_fusion/runtime.py::tracked_entities
-    Assertion: only ``light.*`` entities, with the mixed-domain light group
-    kept while its non-light leaf is dropped.
+    Assertion: only the light leaf counts, not the light group or its switch.
     """
     _area_hass(hass)
 
     assert tracked_entities(hass, set(AREA_ENTITIES), field=CONF_ACTIVITY_LIGHTS, selection={}) == {
         "light.kitchen_ceiling",
-        "light.kitchen_coffee_machine",
     }
 
 
-def test_switches_tracker_keeps_only_switches_of_the_area(hass):
-    """An area-resolved switches target tracks switch leaves and all groups.
+def test_switches_tracker_counts_only_switch_leaves_of_the_area(hass):
+    """An area-resolved switches target counts its own leaves even through other domains.
 
     Validates: same guarantee for the switches field; the light group that
     lists the switch is expanded and its switch leaf is tracked, so turning
     the switch on counts even when reached through a group.
     Code: custom_components/occupancy_fusion/runtime.py::tracked_entities
-    Assertion: track ``switch.kitchen_coffee`` and its cross-domain group.
+    Assertion: count ``switch.kitchen_coffee`` but not its cross-domain group.
     """
     _area_hass(hass)
 
@@ -201,7 +203,7 @@ def test_switches_tracker_keeps_only_switches_of_the_area(hass):
         set(AREA_ENTITIES) - {"switch.kitchen_coffee"},
         field=CONF_ACTIVITY_SWITCHES,
         selection={},
-    ) == {"light.kitchen_coffee_machine", "switch.kitchen_coffee"}
+    ) == {"switch.kitchen_coffee"}
 
 
 async def test_empty_targets_get_first_run_seed(hass, monkeypatch):
