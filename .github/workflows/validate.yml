@@ -87,4 +87,9 @@ jobs:
         with:
           submodules: recursive
       - name: Run Docker end-to-end tests
+        env:
+          # The python job owns lint at this repo's settings; the kit's own lint uses a different width.
+          AUTOQA_LINT: "false"
+          # The kit's in-container coverage hook fails to start on this HA image.
+          AUTOQA_COVERAGE: "false"
         run: ./ha-test-kit/run_e2e.sh

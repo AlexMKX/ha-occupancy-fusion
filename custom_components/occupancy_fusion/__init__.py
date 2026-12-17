@@ -5,10 +5,13 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
+from homeassistant.helpers import config_validation as cv
+
 from .const import (
     ACTIVITY_DOMAINS,
     CONF_DELAY,
     CONF_PRESENCE,
+    DOMAIN,
     PLATFORMS,
     SUBENTRY_GROUP,
 )
@@ -19,6 +22,8 @@ if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers.typing import ConfigType
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:  # noqa: ARG001 -- HA calls this signature
