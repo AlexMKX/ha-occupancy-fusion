@@ -172,8 +172,8 @@ async def test_open_area_door_does_not_hold_presence(runtime, monkeypatch):
     """
     registry = MagicMock()
     registry.async_get.side_effect = {
-        AREA_DOOR: SimpleNamespace(device_class=None, original_device_class="door"),
-        AREA_MOTION: SimpleNamespace(device_class=None, original_device_class="motion"),
+        AREA_DOOR: SimpleNamespace(platform="mqtt", device_class=None, original_device_class="door"),
+        AREA_MOTION: SimpleNamespace(platform="mqtt", device_class=None, original_device_class="motion"),
     }.get
     monkeypatch.setattr("homeassistant.helpers.entity_registry.async_get", lambda _hass: registry)
     group = runtime.make_group({}, presence={"area_id": ["kitchen"]})

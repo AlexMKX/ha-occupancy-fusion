@@ -7,7 +7,7 @@ local doubles. Behaviour against a real Home Assistant lives in the
 """
 
 import asyncio
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from homeassistant.core import HomeAssistant
@@ -23,6 +23,15 @@ def event_loop():
     loop = asyncio.get_event_loop_policy().new_event_loop()
     yield loop
     loop.close()
+
+
+@pytest.fixture(autouse=True)
+def empty_entity_registry():
+    """Unit hass has no real registry; tests needing entries patch their own."""
+    registry = MagicMock()
+    registry.async_get.return_value = None
+    with patch("homeassistant.helpers.entity_registry.async_get", return_value=registry):
+        yield registry
 
 
 @pytest.fixture

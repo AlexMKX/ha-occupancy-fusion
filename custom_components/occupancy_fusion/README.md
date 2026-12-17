@@ -62,9 +62,9 @@ Add a group either way; both write the same storage:
   tracked for membership changes.
 - The deadline is only ever extended, never shortened. Turning entities
   off does not cancel or shorten a running countdown.
-- A group's own lingering sensor is never presence for itself, even when
-  reached through an area or a label. Other groups' sensors are allowed
-  as presence, so groups can chain (floor ← rooms).
+- Sensors created by Occupancy Fusion never count as presence, not even
+  when listed by entity id, so groups cannot hold themselves or each other
+  occupied.
 
 ### Restart
 

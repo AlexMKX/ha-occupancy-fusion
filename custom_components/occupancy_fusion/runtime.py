@@ -22,7 +22,7 @@ from homeassistant.helpers.target import (
 )
 from homeassistant.util import dt as dt_util
 
-from .const import ACTIVITY_DOMAINS, CONF_PRESENCE, PRESENCE_DEVICE_CLASSES
+from .const import ACTIVITY_DOMAINS, CONF_PRESENCE, DOMAIN, PRESENCE_DEVICE_CLASSES
 from .lingering import LingeringState, is_activity_transition
 
 _LOGGER = logging.getLogger(__name__)
@@ -81,25 +81,25 @@ def expand_group_targets(hass, entity_ids: list[str]) -> list[str]:
     return seen
 
 
-def tracked_entities(
-    hass: HomeAssistant, entities: set[str], *, field: str, selection: dict, own_entity_id: str | None
-) -> set[str]:
+def tracked_entities(hass: HomeAssistant, entities: set[str], *, field: str, selection: dict) -> set[str]:
     """Filter resolved targets by domain and require a presence class for indirect presence."""
     if field != CONF_PRESENCE:
         # shortcut: nested intermediate group membership is not tracked; upgrade when nested groups are used.
         expanded = entities | set(expand_group_targets(hass, sorted(entities)))
         entities = expanded - async_extract_excluded_entity_ids(hass, TargetSelection(selection))
     domain = "binary_sensor" if field == CONF_PRESENCE else ACTIVITY_DOMAINS[field]
-    entities = {eid for eid in entities if eid != own_entity_id and eid.startswith(f"{domain}.")}
+    entities = {eid for eid in entities if eid.startswith(f"{domain}.")}
     if field != CONF_PRESENCE:
         return entities
 
+    registry = er.async_get(hass)
+    # Our own sensors never feed presence, so groups cannot hold each other occupied.
+    entities = {eid for eid in entities if not ((entry := registry.async_get(eid)) and entry.platform == DOMAIN)}
     explicit = TargetSelection(selection).entity_ids
     if not (indirect := entities - explicit):
         return entities
 
     presence = entities & explicit
-    registry = er.async_get(hass)
     for entity_id in indirect:
         if entry := registry.async_get(entity_id):
             device_class = entry.device_class or entry.original_device_class
@@ -140,7 +140,6 @@ class LingeringGroup:
     async def async_start(self, own_entity_id: str, last_state: State | None) -> None:
         """Restore the deadline, resolve current presence, and start tracking."""
         self._stopped = False
-        # shortcut: self-exclusion uses the start-time entity id; revisit before HA 2027.11 removes rename re-add.
         self._own_entity_id = own_entity_id
         now = dt_util.utcnow()
         if last_state is not None:
@@ -205,9 +204,7 @@ class LingeringGroup:
 
         def entity_filter(entities: set[str]) -> set[str]:
             nonlocal has_entities
-            result = tracked_entities(
-                self.hass, entities, field=field, selection=selection, own_entity_id=self._own_entity_id
-            )
+            result = tracked_entities(self.hass, entities, field=field, selection=selection)
             has_entities = bool(result)
             _LOGGER.debug(
                 "Group %s (%s): %s subscription resolved %d entities",

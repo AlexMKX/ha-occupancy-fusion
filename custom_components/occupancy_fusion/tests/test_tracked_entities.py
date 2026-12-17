@@ -19,20 +19,29 @@ def test_presence_filter_keeps_only_binary_sensors(hass):
         entities,
         field=CONF_PRESENCE,
         selection={"entity_id": sorted(entities)},
-        own_entity_id=None,
     ) == {"binary_sensor.m"}
 
 
-def test_presence_filter_drops_own_sensor(hass):
-    """Even explicit selection of the group's own sensor must not create feedback."""
-    own = "binary_sensor.k_lingering_occupancy"
-    assert tracked_entities(
-        hass,
-        {own, "binary_sensor.m"},
-        field=CONF_PRESENCE,
-        selection={"entity_id": [own, "binary_sensor.m"]},
-        own_entity_id=own,
-    ) == {"binary_sensor.m"}
+@pytest.mark.parametrize("explicit", [True, False])
+def test_presence_ignores_every_occupancy_fusion_sensor(hass, explicit):
+    """No sensor of this integration feeds presence, explicit or via an area.
+
+    Validates: groups cannot hold themselves or each other occupied, even when
+    their devices sit in the same area or are listed by entity id.
+    Code: custom_components/occupancy_fusion/runtime.py::tracked_entities
+    Assertion: only the foreign motion sensor survives.
+    """
+    ours = {"binary_sensor.k_lingering_occupancy", "binary_sensor.other_lingering_occupancy"}
+    entries = {
+        eid: SimpleNamespace(platform="occupancy_fusion", device_class=None, original_device_class="occupancy")
+        for eid in ours
+    }
+    entries["binary_sensor.m"] = SimpleNamespace(platform="mqtt", device_class=None, original_device_class="motion")
+    registry = MagicMock()
+    registry.async_get.side_effect = entries.get
+    selection = {"entity_id": sorted(entries)} if explicit else {"area_id": ["room"]}
+    with patch("homeassistant.helpers.entity_registry.async_get", return_value=registry):
+        assert tracked_entities(hass, set(entries), field=CONF_PRESENCE, selection=selection) == {"binary_sensor.m"}
 
 
 def test_area_presence_keeps_only_presence_classes(hass):
@@ -52,7 +61,7 @@ def test_area_presence_keeps_only_presence_classes(hass):
     }
     registry = MagicMock()
     registry.async_get.side_effect = {
-        eid: SimpleNamespace(device_class=None, original_device_class=device_class)
+        eid: SimpleNamespace(platform="mqtt", device_class=None, original_device_class=device_class)
         for eid, device_class in classes.items()
     }.get
     hass.states.get.side_effect = {
@@ -67,7 +76,6 @@ def test_area_presence_keeps_only_presence_classes(hass):
             set(classes) | {"binary_sensor.state_only", "binary_sensor.missing"},
             field=CONF_PRESENCE,
             selection={"area_id": ["kitchen"]},
-            own_entity_id=None,
         ) == {"binary_sensor.motion", "binary_sensor.occupied", "binary_sensor.present", "binary_sensor.state_only"}
 
 
@@ -75,8 +83,8 @@ def test_area_presence_keeps_only_presence_classes(hass):
 def test_explicit_presence_keeps_any_class_without_readding_exclusions(hass, explicit_id):
     """In a mixed target, an explicit choice wins over class filtering but not over exclusions."""
     entries = {
-        "binary_sensor.door": SimpleNamespace(device_class=None, original_device_class="door"),
-        "binary_sensor.no_class": SimpleNamespace(device_class=None, original_device_class=None),
+        "binary_sensor.door": SimpleNamespace(platform="mqtt", device_class=None, original_device_class="door"),
+        "binary_sensor.no_class": SimpleNamespace(platform="mqtt", device_class=None, original_device_class=None),
     }
     registry = MagicMock()
     registry.async_get.side_effect = entries.get
@@ -92,7 +100,6 @@ def test_explicit_presence_keeps_any_class_without_readding_exclusions(hass, exp
                 "entity_id": [explicit_id, excluded_id],
                 "exclude": {"entity_id": [excluded_id]},
             },
-            own_entity_id=None,
         ) == {explicit_id}
 
 
@@ -100,8 +107,10 @@ def test_indirect_presence_uses_registry_override(hass):
     """An override can make a door count as presence or make motion stop counting."""
     registry = MagicMock()
     registry.async_get.side_effect = {
-        "binary_sensor.door": SimpleNamespace(device_class="occupancy", original_device_class="door"),
-        "binary_sensor.motion": SimpleNamespace(device_class="problem", original_device_class="motion"),
+        "binary_sensor.door": SimpleNamespace(platform="mqtt", device_class="occupancy", original_device_class="door"),
+        "binary_sensor.motion": SimpleNamespace(
+            platform="mqtt", device_class="problem", original_device_class="motion"
+        ),
     }.get
 
     with patch("homeassistant.helpers.entity_registry.async_get", return_value=registry):
@@ -110,7 +119,6 @@ def test_indirect_presence_uses_registry_override(hass):
             {"binary_sensor.door", "binary_sensor.motion"},
             field=CONF_PRESENCE,
             selection={"area_id": ["kitchen"]},
-            own_entity_id=None,
         ) == {"binary_sensor.door"}
 
 
@@ -120,7 +128,7 @@ def test_activity_filter_expands_group_to_leaves(hass):
         attributes={"entity_id": ["light.a", "light.b"]} if eid == "light.all" else {}
     )
     with patch("custom_components.occupancy_fusion.runtime.async_extract_excluded_entity_ids", return_value=set()):
-        assert tracked_entities(hass, {"light.all"}, field=CONF_ACTIVITY_LIGHTS, selection={}, own_entity_id=None) == {
+        assert tracked_entities(hass, {"light.all"}, field=CONF_ACTIVITY_LIGHTS, selection={}) == {
             "light.all",
             "light.a",
             "light.b",
@@ -140,7 +148,6 @@ def test_activity_exclude_applies_after_expansion(hass):
             {"light.all"},
             field=CONF_ACTIVITY_LIGHTS,
             selection={"entity_id": ["light.all"], "exclude": {"entity_id": ["light.b"]}},
-            own_entity_id=None,
         ) == {"light.all", "light.a"}
 
 
@@ -167,13 +174,12 @@ def test_lights_tracker_keeps_only_lights_of_the_area(hass):
     only limits the picker), so a motion sensor, a temperature sensor or a
     button in the area can never count as activity.
     Code: custom_components/occupancy_fusion/runtime.py::tracked_entities
-    Assertion: only ``light.*`` entities, with the own sensor removed and the
-    mixed-domain light group kept while its non-light leaf is dropped.
+    Assertion: only ``light.*`` entities, with the mixed-domain light group
+    kept while its non-light leaf is dropped.
     """
     _area_hass(hass)
-    own = "binary_sensor.kitchen_lingering_occupancy"
 
-    assert tracked_entities(hass, set(AREA_ENTITIES), field=CONF_ACTIVITY_LIGHTS, selection={}, own_entity_id=own) == {
+    assert tracked_entities(hass, set(AREA_ENTITIES), field=CONF_ACTIVITY_LIGHTS, selection={}) == {
         "light.kitchen_ceiling",
         "light.kitchen_coffee_machine",
     }
@@ -195,7 +201,6 @@ def test_switches_tracker_keeps_only_switches_of_the_area(hass):
         set(AREA_ENTITIES) - {"switch.kitchen_coffee"},
         field=CONF_ACTIVITY_SWITCHES,
         selection={},
-        own_entity_id=None,
     ) == {"switch.kitchen_coffee"}
 
 
