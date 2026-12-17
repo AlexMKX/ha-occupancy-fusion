@@ -2,8 +2,9 @@
 
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import pytest
 from homeassistant.core import CoreState
 
 from custom_components.occupancy_fusion.const import CONF_ACTIVITY_LIGHTS, CONF_ACTIVITY_SWITCHES, CONF_PRESENCE
@@ -12,25 +13,105 @@ from custom_components.occupancy_fusion.runtime import LingeringGroup, tracked_e
 
 def test_presence_filter_keeps_only_binary_sensors(hass):
     """Mixed-domain targets cannot make lights count as presence."""
+    entities = {"binary_sensor.m", "light.a", "switch.b"}
     assert tracked_entities(
         hass,
-        {"binary_sensor.m", "light.a", "switch.b"},
+        entities,
         field=CONF_PRESENCE,
-        selection={},
+        selection={"entity_id": sorted(entities)},
         own_entity_id=None,
     ) == {"binary_sensor.m"}
 
 
 def test_presence_filter_drops_own_sensor(hass):
-    """An area/label containing this sensor must not create self-feedback."""
+    """Even explicit selection of the group's own sensor must not create feedback."""
     own = "binary_sensor.k_lingering_occupancy"
     assert tracked_entities(
         hass,
         {own, "binary_sensor.m"},
         field=CONF_PRESENCE,
-        selection={},
+        selection={"entity_id": [own, "binary_sensor.m"]},
         own_entity_id=own,
     ) == {"binary_sensor.m"}
+
+
+def test_area_presence_keeps_only_presence_classes(hass):
+    """Only presence-capable sensors in a mixed area can hold occupancy.
+
+    Regression: an open door used to hold room occupancy indefinitely.
+    Code: custom_components/occupancy_fusion/runtime.py::tracked_entities
+    """
+    classes = {
+        "binary_sensor.door": "door",
+        "binary_sensor.window": "window",
+        "binary_sensor.problem": "problem",
+        "binary_sensor.motion": "motion",
+        "binary_sensor.occupied": "occupancy",
+        "binary_sensor.present": "presence",
+        "binary_sensor.no_class": None,
+    }
+    registry = MagicMock()
+    registry.async_get.side_effect = {
+        eid: SimpleNamespace(device_class=None, original_device_class=device_class)
+        for eid, device_class in classes.items()
+    }.get
+    hass.states.get.side_effect = {
+        "binary_sensor.door": SimpleNamespace(state="on", attributes={"device_class": "door"}),
+        "binary_sensor.no_class": SimpleNamespace(state="on", attributes={"device_class": "motion"}),
+        "binary_sensor.state_only": SimpleNamespace(state="off", attributes={"device_class": "motion"}),
+    }.get
+
+    with patch("homeassistant.helpers.entity_registry.async_get", return_value=registry):
+        assert tracked_entities(
+            hass,
+            set(classes) | {"binary_sensor.state_only", "binary_sensor.missing"},
+            field=CONF_PRESENCE,
+            selection={"area_id": ["kitchen"]},
+            own_entity_id=None,
+        ) == {"binary_sensor.motion", "binary_sensor.occupied", "binary_sensor.present", "binary_sensor.state_only"}
+
+
+@pytest.mark.parametrize("explicit_id", ["binary_sensor.door", "binary_sensor.no_class"])
+def test_explicit_presence_keeps_any_class_without_readding_exclusions(hass, explicit_id):
+    """In a mixed target, an explicit choice wins over class filtering but not over exclusions."""
+    entries = {
+        "binary_sensor.door": SimpleNamespace(device_class=None, original_device_class="door"),
+        "binary_sensor.no_class": SimpleNamespace(device_class=None, original_device_class=None),
+    }
+    registry = MagicMock()
+    registry.async_get.side_effect = entries.get
+    excluded_id = "binary_sensor.excluded"
+
+    with patch("homeassistant.helpers.entity_registry.async_get", return_value=registry):
+        assert tracked_entities(
+            hass,
+            set(entries),
+            field=CONF_PRESENCE,
+            selection={
+                "area_id": ["kitchen"],
+                "entity_id": [explicit_id, excluded_id],
+                "exclude": {"entity_id": [excluded_id]},
+            },
+            own_entity_id=None,
+        ) == {explicit_id}
+
+
+def test_indirect_presence_uses_registry_override(hass):
+    """An override can make a door count as presence or make motion stop counting."""
+    registry = MagicMock()
+    registry.async_get.side_effect = {
+        "binary_sensor.door": SimpleNamespace(device_class="occupancy", original_device_class="door"),
+        "binary_sensor.motion": SimpleNamespace(device_class="problem", original_device_class="motion"),
+    }.get
+
+    with patch("homeassistant.helpers.entity_registry.async_get", return_value=registry):
+        assert tracked_entities(
+            hass,
+            {"binary_sensor.door", "binary_sensor.motion"},
+            field=CONF_PRESENCE,
+            selection={"area_id": ["kitchen"]},
+            own_entity_id=None,
+        ) == {"binary_sensor.door"}
 
 
 def test_activity_filter_expands_group_to_leaves(hass):

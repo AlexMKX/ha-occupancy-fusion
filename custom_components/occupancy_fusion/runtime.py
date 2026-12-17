@@ -9,8 +9,9 @@ from contextlib import suppress
 from datetime import datetime, timedelta
 from functools import partial
 
-from homeassistant.const import STATE_ON
+from homeassistant.const import ATTR_DEVICE_CLASS, STATE_ON
 from homeassistant.core import HomeAssistant, State, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.target import (
@@ -21,7 +22,7 @@ from homeassistant.helpers.target import (
 )
 from homeassistant.util import dt as dt_util
 
-from .const import ACTIVITY_DOMAINS, CONF_PRESENCE
+from .const import ACTIVITY_DOMAINS, CONF_PRESENCE, PRESENCE_DEVICE_CLASSES
 from .lingering import LingeringState, is_activity_transition
 
 _LOGGER = logging.getLogger(__name__)
@@ -83,13 +84,32 @@ def expand_group_targets(hass, entity_ids: list[str]) -> list[str]:
 def tracked_entities(
     hass: HomeAssistant, entities: set[str], *, field: str, selection: dict, own_entity_id: str | None
 ) -> set[str]:
-    """Keep only the field's domain without reintroducing excluded activity leaves."""
+    """Filter resolved targets by domain and require a presence class for indirect presence."""
     if field != CONF_PRESENCE:
         # shortcut: nested intermediate group membership is not tracked; upgrade when nested groups are used.
         expanded = entities | set(expand_group_targets(hass, sorted(entities)))
         entities = expanded - async_extract_excluded_entity_ids(hass, TargetSelection(selection))
     domain = "binary_sensor" if field == CONF_PRESENCE else ACTIVITY_DOMAINS[field]
-    return {eid for eid in entities if eid != own_entity_id and eid.startswith(f"{domain}.")}
+    entities = {eid for eid in entities if eid != own_entity_id and eid.startswith(f"{domain}.")}
+    if field != CONF_PRESENCE:
+        return entities
+
+    explicit = TargetSelection(selection).entity_ids
+    if not (indirect := entities - explicit):
+        return entities
+
+    presence = entities & explicit
+    registry = er.async_get(hass)
+    for entity_id in indirect:
+        if entry := registry.async_get(entity_id):
+            device_class = entry.device_class or entry.original_device_class
+        elif state := hass.states.get(entity_id):
+            device_class = state.attributes.get(ATTR_DEVICE_CLASS)
+        else:
+            continue
+        if isinstance(device_class, str) and device_class in PRESENCE_DEVICE_CLASSES:
+            presence.add(entity_id)
+    return presence
 
 
 class LingeringGroup:

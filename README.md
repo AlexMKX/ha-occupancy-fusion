@@ -32,7 +32,10 @@ Copy `custom_components/occupancy_fusion/` into
 ## Quick start
 
 1. Settings → Devices & services → Occupancy Fusion → **Add group**: pick
-   a presence target (motion or occupancy binary sensors) and a delay.
+   a presence target and a delay. Areas, devices, floors and labels count
+   only binary sensors with device class `occupancy`, `motion` or
+   `presence`. Explicit entity IDs can select binary sensors of any class,
+   including those with no class.
    Optionally set **Activity: lights** (`activity_lights`) and/or
    **Activity: switches** (`activity_switches`). Pick an Area and exclude
    any entities you don't want to track, for example:

@@ -17,8 +17,10 @@ DELAY = timedelta(seconds=60)
 OWN_ID = "binary_sensor.kitchen_lingering_occupancy"
 MOTION = "binary_sensor.motion"
 LAMP = "light.lamp"
+AREA_MOTION = "binary_sensor.area_motion"
+AREA_DOOR = "binary_sensor.area_door"
 # What HA resolves an ``area_id: kitchen`` target to: every entity in the area.
-AREA = {LAMP, "switch.fan", "binary_sensor.area_motion", "sensor.temperature", "button.restart"}
+AREA = {LAMP, "switch.fan", AREA_MOTION, AREA_DOOR, "sensor.temperature", "button.restart"}
 
 
 def state(value, **attributes):
@@ -78,11 +80,11 @@ async def runtime(hass, monkeypatch):
         listener(None)
         await settle()
 
-    def make_group(activity=None):
+    def make_group(activity=None, *, presence=None):
         group = LingeringGroup(
             hass,
             name="Kitchen",
-            presence={"entity_id": [MOTION]},
+            presence={"entity_id": [MOTION]} if presence is None else presence,
             activity={CONF_ACTIVITY_LIGHTS: {"entity_id": [LAMP]}} if activity is None else activity,
             delay=DELAY,
         )
@@ -151,7 +153,7 @@ async def test_area_activity_tracks_only_its_own_domain_per_field(runtime):
         frozenset({"switch.fan"}),
     }
 
-    runtime.fire("binary_sensor.area_motion")
+    runtime.fire(AREA_MOTION)
     assert group.state.deadline == NOW + DELAY
 
     runtime.fire(LAMP)
@@ -160,6 +162,30 @@ async def test_area_activity_tracks_only_its_own_domain_per_field(runtime):
     runtime.clock[0] += timedelta(seconds=30)
     runtime.fire("switch.fan")
     assert group.state.deadline == runtime.clock[0] + DELAY
+
+
+async def test_open_area_door_does_not_hold_presence(runtime, monkeypatch):
+    """Start the countdown when motion clears even if the area's door remains open.
+
+    Regression: the open door used to keep presence on after motion stopped.
+    Code: custom_components/occupancy_fusion/runtime.py::LingeringGroup._subscribe
+    """
+    registry = MagicMock()
+    registry.async_get.side_effect = {
+        AREA_DOOR: SimpleNamespace(device_class=None, original_device_class="door"),
+        AREA_MOTION: SimpleNamespace(device_class=None, original_device_class="motion"),
+    }.get
+    monkeypatch.setattr("homeassistant.helpers.entity_registry.async_get", lambda _hass: registry)
+    group = runtime.make_group({}, presence={"area_id": ["kitchen"]})
+    runtime.states.update({AREA_DOOR: state("on"), AREA_MOTION: state("on")})
+    await group.async_start(OWN_ID, None)
+    assert group.state.presence_on is True
+
+    runtime.clock[0] += timedelta(seconds=30)
+    runtime.fire(AREA_MOTION, new=state("off"))
+
+    assert group.state.presence_on is False
+    assert group.state.until(runtime.clock[0]) == runtime.clock[0] + DELAY
 
 
 async def test_absent_activity_field_creates_no_tracker_and_presence_only_works(runtime):

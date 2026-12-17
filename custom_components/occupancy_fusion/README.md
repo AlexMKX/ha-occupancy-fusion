@@ -40,11 +40,10 @@ from an automation to extend a running countdown.
 Group targets are expanded to their members, so switching on a second lamp
 in an already-on light group counts as activity.
 
-Presence selected by device, area, floor or label includes **every
-binary sensor** in that target, not only motion/occupancy sensors. An
-open door/window or an active leak sensor can therefore keep a room
-occupied. Use a dedicated presence label or explicit entity ids to avoid
-including unrelated sensors.
+Presence selected by device, area, floor or label counts only binary
+sensors with device class `occupancy`, `motion` or `presence`. To use a
+binary sensor of another class or with no class, select it explicitly by
+entity ID (`entity_id`). Exclusions still apply.
 
 Add a group either way; both write the same storage:
 
