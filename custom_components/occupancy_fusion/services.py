@@ -11,6 +11,7 @@ Services remain registered independently of the config entry lifecycle.
 from __future__ import annotations
 
 from datetime import timedelta
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import probatio as vol
@@ -109,6 +110,16 @@ def group_data(call_data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def new_group_subentry(name: str, data: dict[str, Any]) -> ConfigSubentry:
+    """Build a group subentry whose title and unique ID are its validated name."""
+    return ConfigSubentry(
+        data=MappingProxyType(data),
+        subentry_type=SUBENTRY_GROUP,
+        title=name,
+        unique_id=name,
+    )
+
+
 def dump_data(group_name: str, data: Mapping[str, Any]) -> dict[str, Any]:
     """Return a ``set_group`` action block that recreates the given subentry data.
 
@@ -169,14 +180,7 @@ async def async_register_services(hass: HomeAssistant) -> None:
         subentry = _find_subentry(config_entry, group_name)
         if subentry is None:
             hass.config_entries.async_add_subentry(
-                config_entry,
-                ConfigSubentry(
-                    # Preserve the existing data object; HA reads it as a mapping.
-                    data=data,  # type: ignore[arg-type]
-                    subentry_type=SUBENTRY_GROUP,
-                    title=group_name,
-                    unique_id=group_name,
-                ),
+                config_entry, new_group_subentry(group_name, data)
             )
         else:
             hass.config_entries.async_update_subentry(config_entry, subentry, data=data)

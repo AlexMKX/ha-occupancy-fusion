@@ -46,11 +46,23 @@ sensors with device class `occupancy`, `motion` or `presence`. To use a
 binary sensor of another class or with no class, select it explicitly by
 entity ID (`entity_id`). Exclusions still apply.
 
-Add a group either way; both write the same storage:
+To add an individual group:
 
 - Settings → Devices & services → Occupancy Fusion → **Add group** (the
   subentry row also offers **Reconfigure group**).
 - The `occupancy_fusion.set_group` action (below).
+
+### Create groups from areas
+
+Go to Settings → Devices & services → Occupancy Fusion → **Configure** and
+select one or more areas. The form creates a group named after each selected
+area. Each group tracks that area's presence sensors. By default, it also
+tracks lights (not switches) and lingers for five minutes. Turn off both
+activity checkboxes to create presence-only groups.
+
+The summary lists what was created and what was skipped. Existing groups
+with the same name are left unchanged, even if they track a different area.
+Renaming an area later does not rename its group.
 
 ### What counts
 

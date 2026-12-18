@@ -10,6 +10,32 @@
       "already_configured": "Occupancy Fusion is already configured"
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Create groups from areas",
+        "data": {
+          "areas": "Areas",
+          "lights": "Track light activity",
+          "switches": "Track switch activity",
+          "delay": "Delay"
+        },
+        "data_description": {
+          "areas": "Select one or more areas. Each group uses the area's name and tracks its presence sensors.",
+          "lights": "Restart the lingering timer when a light in the area turns on.",
+          "switches": "Restart the lingering timer when a switch in the area turns on.",
+          "delay": "How long occupancy lingers after the last presence or activity."
+        }
+      }
+    },
+    "error": {
+      "no_areas": "Select at least one area.",
+      "invalid_delay": "Enter a duration of at least one second, with no fractional seconds."
+    },
+    "abort": {
+      "groups_created": "Created: {created}. Skipped (name already exists or area missing): {skipped}."
+    }
+  },
   "config_subentries": {
     "group": {
       "entry_type": "group",

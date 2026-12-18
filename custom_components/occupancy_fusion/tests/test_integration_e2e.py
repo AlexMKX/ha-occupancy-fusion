@@ -1,9 +1,9 @@
 """End-to-end tests for the occupancy_fusion lingering-occupancy integration.
 
 Scope: the three primitives of a group (``binary_sensor.<slug>_lingering_occupancy``,
-``sensor.<slug>_lingering_until``, ``occupancy_fusion.ping``) and both group storage
-paths (``set_group`` / ``delete_group`` / ``dump_group`` services and the
-``group`` subentry flow) on a real Home Assistant in Docker.
+``sensor.<slug>_lingering_until``, ``occupancy_fusion.ping``) and group storage
+via services, the ``group`` subentry flow and Configure on a real Home Assistant
+in Docker.
 
 Not covered here: the pure deadline rules (``test_lingering.py``), target
 resolution edge cases (``test_tracked_entities.py``).
@@ -348,7 +348,7 @@ class TestLingeringOccupancy:
 
 
 class TestGroupStorage:
-    """Group configuration via services and the UI subentry flow share one storage."""
+    """Group configuration via services, the subentry flow and Configure shares storage."""
 
     async def test_hyphenated_name_entity_ids_and_dump_roundtrip(
         self, ha: HAInstance
@@ -427,6 +427,68 @@ class TestGroupStorage:
         # Wait out the first-run seed so the subsequent activity must re-arm occupancy.
         await ha.wait_state(occupancy_entity("from_ui"), "off")
         await turn_on_and_wait(ha, LIGHT_TOGGLE, occupancy_entity("from_ui"))
+
+    async def test_options_flow_creates_groups_from_areas(self, ha: HAInstance) -> None:
+        """Configure adds a group for the new area but preserves the existing group.
+
+        Validates: the actual REST flow shares storage with the set_group action
+        and the existing update listener loads the new group's entities.
+        Code: custom_components/occupancy_fusion/config_flow.py::AreaGroupsOptionsFlow
+        Assertion: the summary reports one created and one skipped, exactly one
+        occupancy entity is new, and the existing subentry keeps its ID and data.
+        """
+        existing_name, new_name = "Options kitchen", "Options bedroom"
+        area_ids: list[str] = []
+        try:
+            for name in (existing_name, new_name):
+                area = await ha.ws_command(
+                    {"type": "config/area_registry/create", "name": name}
+                )
+                area_ids.append(area["area_id"])
+            await make_group(ha, existing_name)
+            existing_id = await ha.subentry_id(existing_name)
+            existing_data = await ha.dump_group(existing_name)
+            before = {
+                state["entity_id"]
+                for state in await ha.get("/api/states")
+                if state["entity_id"].endswith("_lingering_occupancy")
+            }
+
+            path = "/api/config/config_entries/options/flow"
+            form = await ha.post(path, {"handler": await ha.entry_id()})
+            assert form["type"] == "form", form
+            assert form["step_id"] == "init"
+            result = await ha.post(
+                f"{path}/{form['flow_id']}",
+                {
+                    "areas": area_ids,
+                    "lights": True,
+                    "switches": False,
+                    "delay": {"seconds": DELAY_SECONDS},
+                },
+            )
+            assert result["type"] == "abort", result
+            assert result["reason"] == "groups_created"
+            assert result["description_placeholders"] == {
+                "created": new_name,
+                "skipped": existing_name,
+            }
+
+            new_entity = occupancy_entity(new_name)
+            await ha.wait_state(new_entity, lambda state: state in {"on", "off"})
+            after = {
+                state["entity_id"]
+                for state in await ha.get("/api/states")
+                if state["entity_id"].endswith("_lingering_occupancy")
+            }
+            assert after - before == {new_entity}
+            assert await ha.subentry_id(existing_name) == existing_id
+            assert await ha.dump_group(existing_name) == existing_data
+        finally:
+            for area_id in area_ids:
+                await ha.ws_command(
+                    {"type": "config/area_registry/delete", "area_id": area_id}
+                )
 
     async def test_reconfigure_prefills_delay(self, ha: HAInstance) -> None:
         """The reconfigure form suggests the stored values and accepts them unchanged.
